@@ -22,7 +22,7 @@ from napoleon.agents.direct import DirectAgent
 from napoleon.env import CivEnv
 from napoleon.fake import FakeCivGame
 from napoleon.finetune import data as D
-from napoleon.finetune.mlx import ADAPTER_FILE, LoraConfig, MLXClient, run_lora
+from napoleon.finetune.mlx import ADAPTER_FILE, LoraConfig, MLXClient, resolve_adapter, run_lora
 from napoleon.llm import LLMClient
 from napoleon.metrics import compute_metrics
 from napoleon.recording import Recorder, RunHeader, load_run
@@ -132,7 +132,7 @@ def dagger(
     out.mkdir(parents=True, exist_ok=True)
     adapters = out / "adapters"
     if adapter is not None and not (adapters / ADAPTER_FILE).exists():
-        shutil.copytree(adapter, adapters, dirs_exist_ok=True)
+        shutil.copytree(resolve_adapter(adapter), adapters, dirs_exist_ok=True)
     cfg.lora = replace(cfg.lora, model=model)
     make_client = client_factory or (lambda path: MLXClient(model, path))
     train = trainer or default_trainer(cfg.lora, out / "train.log")

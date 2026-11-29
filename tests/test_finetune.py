@@ -268,3 +268,14 @@ def test_evaluate_student_reports_illegal_and_format_rates(tmp_path):
     assert res["games"] == 1 and res["format_invalid_rate"] == pytest.approx(2 / 6, abs=1e-3)
     assert res["illegal_rate"] == 1.0  # the end_turn replies are blocked by open orders
     assert (tmp_path / "t-default-seed0.jsonl").exists()
+
+
+def test_resolve_adapter_accepts_dagger_work_dir(tmp_path):
+    from napoleon.finetune.mlx import ADAPTER_FILE, resolve_adapter
+
+    nested = tmp_path / "adapters"
+    nested.mkdir()
+    (nested / ADAPTER_FILE).write_bytes(b"")
+    assert resolve_adapter(tmp_path) == nested
+    assert resolve_adapter(nested) == nested
+    assert resolve_adapter(None) is None
