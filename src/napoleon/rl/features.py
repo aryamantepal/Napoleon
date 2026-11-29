@@ -13,8 +13,9 @@ import numpy as np
 from napoleon.fake.game import CIVICS, PRODUCTION, TECHS
 from napoleon.hexgrid import distance
 from napoleon.schema import MoveUnit, SetCivic, SetProduction, SetResearch, Snapshot, UnitCommand
+from napoleon.sites import GOOD_SITE, MAX_VALUE, site_value
 
-VERSION = 1
+VERSION = 2  # 2: site quality for found_city and moves; settlers steer to good sites
 TYPES = ("move_unit", "unit_command", "set_production", "set_research", "set_civic", "end_turn")
 COMMANDS = ("fortify", "skip", "found_city")
 NAMES = (*PRODUCTION, *TECHS, *CIVICS)
@@ -22,7 +23,7 @@ GOOD_TERRAIN = {"grassland", "plains", "hills"}
 BAD_SITES = {"ocean", "mountains"}
 MIN_CITY_DISTANCE = 3
 
-N_ACTION = len(TYPES) + len(COMMANDS) + 2 + 8 + len(NAMES)
+N_ACTION = len(TYPES) + len(COMMANDS) + 2 + 8 + len(NAMES) + 2
 N_GLOBAL = 8
 DIM = N_ACTION + N_GLOBAL + len(TYPES) * N_GLOBAL
 STATE_DIM = N_GLOBAL + len(TYPES) + 2
@@ -36,9 +37,10 @@ def _nearest(coord, others) -> int | None:
     return min((distance(coord, o) for o in others), default=None)
 
 
-def _sites(snap: Snapshot, mine_cities) -> set:
+def _sites(snap: Snapshot, mine_cities, terrain) -> set:
+    """Open city sites, only the good ones when any are known."""
     foreign = [t.coord for t in snap.tiles if t.owner not in (None, snap.player.id)]
-    return {
+    sites = {
         t.coord
         for t in snap.tiles
         if t.terrain not in BAD_SITES
@@ -46,6 +48,8 @@ def _sites(snap: Snapshot, mine_cities) -> set:
         and all(distance(t.coord, c) >= MIN_CITY_DISTANCE for c in mine_cities)
         and all(distance(t.coord, f) >= 4 for f in foreign)
     }
+    good = {c for c in sites if site_value(terrain, c) >= GOOD_SITE}
+    return good or sites
 
 
 def global_features(snap: Snapshot) -> np.ndarray:
@@ -77,7 +81,9 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
     enemies = [u.coord for u in snap.units if u.owner != me]
     enemy_set = set(enemies)
     tiles = {t.coord: t.terrain for t in snap.tiles}
-    sites = _sites(snap, cities) if any(u.type == "settler" for u in units.values()) else set()
+    sites = (
+        _sites(snap, cities, tiles) if any(u.type == "settler" for u in units.values()) else set()
+    )
     name_ix = {n: i for i, n in enumerate(NAMES)}
 
     rows = np.zeros((len(snap.legal_actions), N_ACTION))
@@ -86,6 +92,7 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
     base_flags = base_cmd + len(COMMANDS)
     base_move = base_flags + 2
     base_name = base_move + 8
+    base_site = base_name + len(NAMES)
     for i, a in enumerate(snap.legal_actions):
         row = rows[i]
         type_ix[i] = TYPES.index(a.type)
@@ -97,6 +104,8 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
                 row[base_flags + 1] = u.type == "warrior"
             if isinstance(a, UnitCommand):
                 row[base_cmd + COMMANDS.index(a.command)] = 1.0
+                if a.command == "found_city" and u is not None:
+                    row[base_site] = site_value(tiles, u.coord) / MAX_VALUE
             elif u is not None:
                 to = a.to
                 row[base_move] = to in enemy_set
@@ -110,6 +119,8 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
                 row[base_move + 5] = tiles.get(to) in GOOD_TERRAIN
                 row[base_move + 6] = to in sites
                 row[base_move + 7] = u.hp / 100
+                if u.type == "settler":
+                    row[base_site + 1] = site_value(tiles, to) / MAX_VALUE
         elif isinstance(a, SetProduction):
             row[base_name + name_ix[a.item]] = 1.0
         elif isinstance(a, SetResearch):

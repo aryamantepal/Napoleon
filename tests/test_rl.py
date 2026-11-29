@@ -188,3 +188,18 @@ def test_cli_train_then_run_and_sweep(tmp_path, capsys):
                  "--turns", "4", "--max-steps", "300", "--checkpoint", str(out),
                  "--out", str(tmp_path / "sw")])  # fmt: skip
     assert code == 0 and "| rl |" in capsys.readouterr().out
+
+
+def test_found_city_feature_reads_site_quality():
+    from napoleon.rl import features as F
+
+    env = CivEnv(FakeCivGame(max_turns=5))
+    base_site = len(F.TYPES) + len(F.COMMANDS) + 2 + 8 + len(F.NAMES)
+    values = {}
+    for scenario in ("default", "bad_opening"):
+        snap = env.reset(scenario, 0)
+        phi, _ = F.step_features(snap)
+        i = next(i for i, a in enumerate(snap.legal_actions)
+                 if getattr(a, "command", None) == "found_city")  # fmt: skip
+        values[scenario] = phi[i, base_site]
+    assert values["default"] > 0.6 > 0.2 > values["bad_opening"]

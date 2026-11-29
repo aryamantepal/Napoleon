@@ -46,14 +46,16 @@ The curve CSV has, per evaluation, the games trained so far, mean training retur
 
 | agent | default | bad_opening | seeds |
 |---|---|---|---|
-| greedy | 36.6 (sd 4.7) | 21.8 (0.6) | 0-9 |
+| greedy | 36.8 (sd 4.7) | 31.1 (4.8) | 0-9 |
 | random | 28.4 (4.7) | 23.4 (4.3) | 0-9 |
-| ppo | 39.8 (5.9) | 22.0 (1.3) | 0-9 |
-| greedy | 35.4 (3.5) | 21.9 (0.5) | 10-29 |
-| ppo | 41.6 (6.6) | 22.4 (1.0) | 10-29 |
-| q (linear) | 21.4 (5.7) | 10.0 (0.0) | 0-9 |
+| ppo | 41.1 (5.7) | 22.8 (0.6) | 0-9 |
+| greedy | 35.4 (3.5) | 34.1 (6.1) | 10-29 |
+| ppo | 40.3 (6.6) | 22.9 (0.5) | 10-29 |
+| q (linear) | 21.9 (4.8) | 17.8 (2.1) | 0-9 |
 
-PPO beats greedy on the default scenario (about +6 points on 20 fresh seeds, a gap of roughly 3.7 standard errors) and ties it on `bad_opening`, with the same number of steps per turn. Random scores nearly as well on `bad_opening` because the score there barely depends on play. The linear Q-learner is unstable: its argmax policy loops on moves that look equally good and hits the step cap, so it is a baseline that fails, not a competitor. Seeds 0-9 were also the evaluation seeds in the training curve, but the final checkpoint was taken as is, not chosen by that curve, and seeds 10-29 are untouched.
+These are feature version 2, which scores how good a tile is for a city (`napoleon.sites`). Before it, greedy and every PPO checkpoint founded the capital on the starting desert in every `bad_opening` game, so random, which wanders first, beat them there ([#35](https://github.com/aryamantepal/Napoleon/issues/35)). Greedy now walks to good land in reach and scores about as well on `bad_opening` as on `default`. PPO can use the new features but does not reliably learn to: over 100-turn games on seeds 100-119, one of three `--hidden 64` training seeds walks off the desert (50.6 on `bad_opening`, against greedy's 50.9 and random's 37.5) and two still settle in place (32.7, 30.6). All three score 52-57 on `default`, against greedy's 51.7. The shipped `models/ppo.npz` is one of the ones that settles in place.
+
+PPO beats greedy on the default scenario (about +5 points on 20 fresh seeds). The linear Q-learner is unstable: its argmax policy loops on moves that look equally good and hits the step cap, so it is a baseline that fails, not a competitor. Seeds 0-9 were also the evaluation seeds in the training curve, but the final checkpoint was taken as is, not chosen by that curve, and seeds 10-29 are untouched.
 
 PPO is evaluated by sampling from the policy, as it was trained. Its argmax policy scores 19.6 (default) and 16.8 (bad_opening) on seeds 0-9 because it repeats moves; `--no-sample` shows this.
 

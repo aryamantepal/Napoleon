@@ -1,0 +1,48 @@
+"""How good a tile is for a city: the food and production it and its ring would give.
+
+Used by the greedy agent and the RL features, so both can tell a grassland valley from a
+desert. Terrain names follow the snapshot: the fake game's names, or civ6's short names
+with an ``_hills`` suffix (hills add one production). Unknown tiles count as average land.
+"""
+
+from __future__ import annotations
+
+from napoleon.hexgrid import neighbors
+from napoleon.schema import Coord, Snapshot
+
+# food + production per tile, from the fake game's yield table
+TERRAIN_VALUE = {
+    "grassland": 2.0,
+    "plains": 2.0,
+    "hills": 2.0,
+    "tundra": 1.0,
+    "ocean": 1.0,
+    "coast": 1.0,
+    "lake": 1.0,
+    "desert": 0.0,
+    "snow": 0.0,
+    "mountains": 0.0,
+}
+UNKNOWN_VALUE = 1.0
+MAX_VALUE = 4.0
+GOOD_SITE = 2.5  # a grassland or plains centre with ordinary land around it
+
+
+def tile_value(terrain: str | None) -> float:
+    if terrain is None:
+        return UNKNOWN_VALUE
+    base, hills = terrain, False
+    if terrain.endswith("_hills"):
+        base, hills = terrain[: -len("_hills")], True
+    value = TERRAIN_VALUE.get(base, UNKNOWN_VALUE)
+    return min(value + 1.0, 3.0) if hills else value
+
+
+def site_value(terrain: dict[Coord, str], at: Coord) -> float:
+    """Centre plus the mean of the ring, 0 (desert in desert) to 4 (grassland in grassland)."""
+    ring = [tile_value(terrain.get(c)) for c in neighbors(at)]
+    return tile_value(terrain.get(at)) + sum(ring) / len(ring)
+
+
+def terrain_map(snap: Snapshot) -> dict[Coord, str]:
+    return {t.coord: t.terrain for t in snap.tiles}
