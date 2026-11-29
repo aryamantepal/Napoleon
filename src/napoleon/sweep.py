@@ -38,11 +38,16 @@ class Cell:
     scenario: str
     seed: int
     shots: int = 0  # few-shot demonstrations; 0 is the zero-shot baseline
+    stance: str = "none"  # stated strategy; "none" is the baseline
 
     @property
     def stem(self) -> str:
-        # Zero-shot cells keep the old name so existing sweeps still resume.
-        return f"{self.scenario}-seed{self.seed}" + (f"-shots{self.shots}" if self.shots else "")
+        # Zero-shot, no-stance cells keep the old name so existing sweeps still resume.
+        return (
+            f"{self.scenario}-seed{self.seed}"
+            + (f"-shots{self.shots}" if self.shots else "")
+            + (f"-stance-{self.stance}" if self.stance != "none" else "")
+        )
 
 
 @dataclass(frozen=True)
@@ -141,15 +146,18 @@ def run_sweep(
     resume: bool = False,
     on_done: Callable[[CellResult], None] | None = None,
     shots: Sequence[int] = (0,),
+    stances: Sequence[str] = ("none",),
 ) -> list[CellResult]:
-    """Play every (agent, scenario, seed, shots) cell. ``factory`` makes a fresh agent per cell.
+    """Play every (agent, scenario, seed, shots, stance) cell with a fresh agent from ``factory``.
 
-    Only LLM agents take demonstrations, so the other agents run once, zero-shot."""
+    Only LLM agents take demonstrations or a stance, so the other agents run once, with
+    neither."""
     out = Path(out_dir)
     cells = [
-        Cell(a, sc, s, k)
+        Cell(a, sc, s, k, st)
         for a in agents
         for k in (shots if a in LLM_AGENTS else (0,))
+        for st in (stances if a in LLM_AGENTS else ("none",))
         for sc in scenarios
         for s in seeds
     ]
@@ -188,6 +196,7 @@ class RunRow:
     reason: str | None
     shots: int = 0  # prompting condition, from the run header
     cot: bool = True
+    stance: str = "none"
 
 
 def collect_runs(root: str | Path) -> list[RunRow]:
@@ -210,11 +219,14 @@ def collect_runs(root: str | Path) -> list[RunRow]:
             run.footer.reason if run.footer else None,
             int(run.header.config.get("shots") or 0),
             bool(run.header.config.get("cot", True)),
+            run.header.config.get("stance") or "none",
         )
-        key = (row.agent, row.scenario, row.seed, row.shots, row.cot)
+        key = (row.agent, row.scenario, row.seed, row.shots, row.cot, row.stance)
         if key not in best or row.episode > best[key].episode:
             best[key] = row
-    return sorted(best.values(), key=lambda r: (r.agent, r.shots, r.cot, r.scenario, r.seed))
+    return sorted(
+        best.values(), key=lambda r: (r.agent, r.shots, r.cot, r.stance, r.scenario, r.seed)
+    )
 
 
 def _sd(values: list[float]) -> float:
@@ -225,15 +237,16 @@ def summarize(rows: Sequence[RunRow]) -> list[dict]:
     """One dict per (agent, prompting condition, scenario), in a stable order."""
     groups: dict[tuple, list[RunRow]] = defaultdict(list)
     for r in rows:
-        groups[(r.agent, r.shots, r.cot, r.scenario)].append(r)
+        groups[(r.agent, r.shots, r.cot, r.stance, r.scenario)].append(r)
     out = []
-    for (agent, shots, cot, scenario), rs in sorted(groups.items()):
+    for (agent, shots, cot, stance, scenario), rs in sorted(groups.items()):
         ms = [r.metrics for r in rs]
         scores = [m.final_score for m in ms]
         row = {
             "agent": agent,
             "shots": shots,
             "cot": cot,
+            "stance": stance,
             "scenario": scenario,
             "runs": len(rs),
             "score_mean": round(mean(scores), 2),
@@ -271,11 +284,11 @@ def _add_recovery(summary: list[dict], rows: Sequence[RunRow]) -> None:
     """
     by = defaultdict(list)
     for r in rows:
-        by[(r.agent, r.shots, r.cot, r.scenario)].append(r.metrics)
+        by[(r.agent, r.shots, r.cot, r.stance, r.scenario)].append(r.metrics)
     for row in summary:
         if row["scenario"] != BAD_OPENING:
             continue
-        cond = (row["agent"], row["shots"], row["cot"])
+        cond = (row["agent"], row["shots"], row["cot"], row["stance"])
         ref = by.get((*cond, REFERENCE))
         if not ref:
             continue
@@ -296,6 +309,7 @@ COLUMNS = [
     "agent",
     "shots",
     "cot",
+    "stance",
     "scenario",
     "runs",
     "score_mean",
@@ -330,7 +344,7 @@ def write_csv(summary: Sequence[dict], path: str | Path) -> None:
 
 def write_runs_csv(rows: Sequence[RunRow], path: str | Path) -> None:
     cols = [
-        "agent", "shots", "cot", "scenario", "seed", "episode", "ended", "turns", "steps",
+        "agent", "shots", "cot", "stance", "scenario", "seed", "episode", "ended", "turns", "steps",
         "final_score",
         "cities", "population", "techs", "illegal_rate", "llm_calls", "input_tokens",
         "output_tokens", "cost_usd", "run_file",
@@ -342,7 +356,7 @@ def write_runs_csv(rows: Sequence[RunRow], path: str | Path) -> None:
             m = r.metrics
             writer.writerow(
                 [
-                    r.agent, r.shots, r.cot, r.scenario, r.seed, r.episode,
+                    r.agent, r.shots, r.cot, r.stance, r.scenario, r.seed, r.episode,
                     r.reason or "cut off", m.turns_played,
                     m.steps, m.final_score, m.cities_by_turn[-1][1], m.population_by_turn[-1][1],
                     m.techs_by_turn[-1][1], round(m.illegal_action_rate, 4), m.llm_calls,
@@ -370,7 +384,8 @@ def _table(labels: list[str], rows: list[list]) -> list[str]:
 
 def markdown(summary: Sequence[dict]) -> str:
     main_cols = [
-        ("agent", "agent"), ("shots", "shots"), ("cot", "cot"), ("scenario", "scenario"),
+        ("agent", "agent"), ("shots", "shots"), ("cot", "cot"), ("stance", "stance"),
+        ("scenario", "scenario"),
         ("runs", "runs"),
         ("score_mean", "score"), ("score_sd", "sd"), ("cities", "cities"),
         ("techs", "techs"), ("illegal_rate", "illegal rate"), ("steps", "steps"),
@@ -386,9 +401,23 @@ def markdown(summary: Sequence[dict]) -> str:
     if rec:
         lines += ["", "## Recovery from a bad opening", ""]
         lines += _table(
-            ["agent", "shots", "bad-opening score / normal score", "caught up", "from turn"],
             [
-                [r["agent"], r["shots"], r["recovery_ratio"], r["recovered"], r["recovery_turn"]]
+                "agent",
+                "shots",
+                "stance",
+                "bad-opening score / normal score",
+                "caught up",
+                "from turn",
+            ],
+            [
+                [
+                    r["agent"],
+                    r["shots"],
+                    r["stance"],
+                    r["recovery_ratio"],
+                    r["recovered"],
+                    r["recovery_turn"],
+                ]
                 for r in rec
             ],
         )
@@ -396,7 +425,7 @@ def markdown(summary: Sequence[dict]) -> str:
     if unfinished:
         lines += ["", "Unfinished runs (hit the step limit or were cut off):"]
         lines += [
-            f"- {r['agent']} ({r['shots']}-shot) on {r['scenario']}: "
+            f"- {r['agent']} ({r['shots']}-shot, stance {r['stance']}) on {r['scenario']}: "
             f"{r['unfinished']} of {r['runs']}"
             for r in unfinished
         ]

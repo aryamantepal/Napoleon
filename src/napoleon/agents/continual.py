@@ -26,6 +26,7 @@ from napoleon.refiner import Refiner, RollbackPolicy, Schedule, StepLog, clip, w
 from napoleon.refiner import summarize as summarize_refinement
 from napoleon.schema import Action, Snapshot
 from napoleon.skills import SkillError, SkillRun, bind_args, verify_skill
+from napoleon.stance import stance_text
 from napoleon.usage import Usage
 
 FORMAT = """\
@@ -94,9 +95,12 @@ class ContinualAgent:
         shots: int = 0,
         demos: str | None = None,
         cot: bool = True,
+        stance: str = "none",
     ) -> None:
         self._client = client
         self.cot = cot
+        self.stance = stance
+        self._stance = stance_text(stance)  # rejects an unknown name
         self.fewshot = make_fewshot(shots, demos, cot)
         self.max_retries = max_retries
         self.max_tokens = max_tokens
@@ -113,7 +117,7 @@ class ContinualAgent:
         self._dir_option = Path(harness_dir) if harness_dir else None
         self.dir = self._dir_option
         self._refiner: Refiner | None = None
-        self.h = hx.Harness()
+        self.h = self._initial_harness()
         self.trajectory: list[StepLog] = []
         self.step = 0
         self.active: tuple[str, SkillRun] | None = None
@@ -152,13 +156,22 @@ class ContinualAgent:
             "limits": self.limits.model_dump(),
             "harness_dir": str(self.dir) if self.dir else None,
             "cot": self.cot,
+            "stance": self.stance,
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
+
+    def _initial_harness(self) -> hx.Harness:
+        """A fresh harness whose editable strategy starts with the stance, if one is set."""
+        if not self._stance:
+            return hx.Harness()
+        return hx.Harness(prompt=f"{hx.DEFAULT_PROMPT}\n# Stance\n{self._stance}\n")
 
     # Lifecycle ----------------------------------------------------------------------
 
     def reset(self, seed: int) -> None:
-        self.h = hx.load_harness(self.bootstrap_from) if self.bootstrap_from else hx.Harness()
+        self.h = (
+            hx.load_harness(self.bootstrap_from) if self.bootstrap_from else self._initial_harness()
+        )
         self.trajectory, self.step, self.active = [], 0, None
         self._checkpoint = None
         self._failures, self._last_skill = [], None

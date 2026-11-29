@@ -7,6 +7,7 @@ from napoleon.agents.prompting import TurnLog, direct_messages, parse_reply, ret
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, make_client
 from napoleon.schema import Snapshot
+from napoleon.stance import stance_section
 from napoleon.usage import Usage
 
 
@@ -31,12 +32,15 @@ class DirectAgent:
         demos: str | None = None,
         cot: bool = True,
         turn_log: bool = False,
+        stance: str = "none",
     ) -> None:
         self._client = client
         self.turn_log = TurnLog() if turn_log else None
         self.max_retries = max_retries
         self.max_tokens = max_tokens
         self.cot = cot
+        self.stance = stance
+        self._stance = stance_section(stance)  # rejects an unknown name
         self.fewshot = make_fewshot(shots, demos, cot)
         self.lessons = ""  # extra system text, set by agents that learn across games
 
@@ -52,6 +56,7 @@ class DirectAgent:
             "max_retries": self.max_retries,
             "max_tokens": self.max_tokens,
             "cot": self.cot,
+            "stance": self.stance,
             "turn_log": self.turn_log is not None,
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
@@ -63,7 +68,7 @@ class DirectAgent:
             self.fewshot.reset(seed)
 
     def act(self, snapshot: Snapshot) -> Decision:
-        messages = direct_messages(snapshot, self.cot, self.lessons)
+        messages = direct_messages(snapshot, self.cot, self.lessons + self._stance)
         if self.turn_log:
             messages[-1]["content"] += self.turn_log.render(snapshot)
         if self.fewshot:
