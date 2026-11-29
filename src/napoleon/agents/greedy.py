@@ -14,9 +14,12 @@ from napoleon.schema import (
     Snapshot,
     UnitCommand,
 )
+from napoleon.sites import GOOD_SITE, site_value, terrain_map
 
 BUILD_ORDER = ("monument", "granary", "library")
 BAD_SITES = {"ocean", "mountains"}
+REACH = 4  # how far a settler on poor land will walk to a good site
+PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
 
 
 class GreedyAgent:
@@ -24,9 +27,10 @@ class GreedyAgent:
 
     def __init__(self, max_cities: int = 4) -> None:
         self.max_cities = max_cities
+        self._seen: dict[int, int] = {}  # settler id -> first turn seen
 
     def reset(self, seed: int) -> None:
-        pass
+        self._seen = {}
 
     def act(self, snap: Snapshot) -> Decision:
         legal = set(snap.legal_actions)
@@ -47,9 +51,10 @@ class GreedyAgent:
                 if distance(best.to, target) < distance(u.coord, target):
                     return Decision(best, f"warrior {u.id} closes on a threat near our cities")
 
+        terrain = terrain_map(snap)
         for u in mine:
             found = UnitCommand(unit_id=u.id, command="found_city")
-            if found in legal:
+            if found in legal and self._settle_here(snap, terrain, u):
                 return Decision(found, f"settler {u.id} can found a city here")
 
         for u in mine:
@@ -85,8 +90,32 @@ class GreedyAgent:
 
         return Decision(EndTurn(), "nothing left this turn")
 
+    def _settle_here(self, snap: Snapshot, terrain: dict, u) -> bool:
+        """Settle on good land, when out of patience, or when no good site is in reach."""
+        waited = snap.turn - self._seen.setdefault(u.id, snap.turn)
+        if site_value(terrain, u.coord) >= GOOD_SITE or waited >= PATIENCE:
+            return True
+        good = self._good_site(snap, u.coord)
+        return good is None or distance(u.coord, good) > REACH
+
     def _site(self, snap: Snapshot, start: Coord) -> Coord | None:
-        """The nearest known tile where a city could go, clear of everyone's land."""
+        """The nearest good city site in reach, else the nearest site of any quality."""
+        good = self._good_site(snap, start)
+        if good is not None and distance(start, good) <= REACH:
+            return good
+        return self._any_site(snap, start)
+
+    def _good_site(self, snap: Snapshot, start: Coord) -> Coord | None:
+        terrain = terrain_map(snap)
+        sites = [c for c in self._sites(snap) if site_value(terrain, c) >= GOOD_SITE]
+        return min(sites, key=lambda c: (distance(start, c), c.q, c.r)) if sites else None
+
+    def _any_site(self, snap: Snapshot, start: Coord) -> Coord | None:
+        sites = self._sites(snap)
+        return min(sites, key=lambda c: (distance(start, c), c.q, c.r)) if sites else None
+
+    def _sites(self, snap: Snapshot) -> list[Coord]:
+        """Known tiles where a city could go, clear of everyone's land."""
         foreign = [t.coord for t in snap.tiles if t.owner not in (None, snap.player.id)]
         sites = [
             t.coord
@@ -96,9 +125,7 @@ class GreedyAgent:
             and all(distance(t.coord, c.coord) >= 3 for c in snap.cities)
             and all(distance(t.coord, f) >= 4 for f in foreign)
         ]
-        if not sites:
-            return None
-        return min(sites, key=lambda c: (distance(start, c), c.q, c.r))
+        return sites
 
     def _room(self, snap: Snapshot, move: MoveUnit) -> int:
         if not snap.cities:
