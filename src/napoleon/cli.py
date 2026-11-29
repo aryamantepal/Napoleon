@@ -246,7 +246,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--max-seq-length", type=int, default=None)
 
     def teacher_options(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--teacher", choices=["greedy", "llm"], default="greedy")
+        p.add_argument("--teacher", choices=["greedy", "rl", "llm"], default="greedy")
+        p.add_argument("--teacher-checkpoint", type=Path, default=None, help="rl teacher's .npz")
         p.add_argument("--teacher-model", default="qwen3.8:27b-mlx", help="llm teacher, on Ollama")
         p.add_argument("--teacher-base-url", default=None, help=f"default {DEFAULT_BASE_URL}")
 

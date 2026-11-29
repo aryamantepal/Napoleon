@@ -69,6 +69,24 @@ class GreedyTeacher:
         return d.action, d.reasoning
 
 
+class RLTeacher:
+    """A trained RL policy labels the state, so the student can learn past the greedy rules.
+
+    It plays as it was evaluated: a PPO policy samples (seeded, so labels repeat), Q argmaxes.
+    """
+
+    def __init__(self, checkpoint: str | Path, *, seed: int = 0) -> None:
+        from napoleon.agents.rl import RLAgent
+
+        self._agent = RLAgent(checkpoint)
+        self._agent.reset(seed)
+        self.name = f"rl:{Path(checkpoint).stem}"
+
+    def label(self, snapshot: Snapshot) -> tuple[Action, str | None]:
+        d = self._agent.act(snapshot)
+        return d.action, d.reasoning
+
+
 class LLMTeacher:
     """A stronger model labels the state (the paper's DAgger relabel step).
 
@@ -217,19 +235,22 @@ def greedy_examples(
     seeds: Sequence[int] = TRAIN_SEEDS,
     scenarios: Sequence[str] = ("default", "bad_opening"),
     turns: int = 40,
+    teacher: Teacher | None = None,
 ) -> list[Example]:
-    """Behavior-cloning data from fresh greedy games on the training seeds."""
+    """Behavior-cloning data from fresh games the teacher (greedy by default) plays."""
     from napoleon.env import CivEnv
     from napoleon.fake import FakeCivGame
 
-    teacher, out = GreedyTeacher(), []
+    teacher, out = teacher or GreedyTeacher(), []
     for scenario in scenarios:
         for seed in seeds:
             env = CivEnv(FakeCivGame(max_turns=turns))
             snap = env.reset(scenario, seed)
             while not snap.done:
                 action, why = teacher.label(snap)
-                out.append(Example(snapshot=snap, action=action, reasoning=why, source="greedy"))
+                out.append(
+                    Example(snapshot=snap, action=action, reasoning=why, source=teacher.name)
+                )
                 snap, _ = env.step(action)
     return out
 

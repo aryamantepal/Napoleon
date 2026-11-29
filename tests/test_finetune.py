@@ -279,3 +279,17 @@ def test_resolve_adapter_accepts_dagger_work_dir(tmp_path):
     assert resolve_adapter(tmp_path) == nested
     assert resolve_adapter(nested) == nested
     assert resolve_adapter(None) is None
+
+
+def test_rl_teacher_labels_legal_actions_and_names_examples(tmp_path):
+    pytest.importorskip("numpy")
+    from napoleon.rl import train as T
+
+    result = T.train("ppo", 2, ["default"], turns=3, eval_turns=3, eval_seeds=[0], eval_every=99,
+                     cfg=T.PPOConfig(batch_episodes=2, hidden=8))  # fmt: skip
+    path = tmp_path / "ppo.npz"
+    result.policy.save(path, {"kind": "ppo", "episodes": 2})
+    teacher = D.RLTeacher(path)
+    examples = D.greedy_examples(seeds=(2000,), scenarios=("default",), turns=4, teacher=teacher)
+    assert examples and {e.source for e in examples} == {"rl:ppo"}
+    assert all(e.action in e.snapshot.legal_actions for e in examples)

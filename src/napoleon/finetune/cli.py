@@ -33,6 +33,10 @@ def _lora(args: argparse.Namespace, **defaults) -> LoraConfig:
 def _teacher(args: argparse.Namespace) -> D.Teacher:
     if args.teacher == "greedy":
         return D.GreedyTeacher()
+    if args.teacher == "rl":
+        if args.teacher_checkpoint is None:
+            raise SystemExit("napoleon: --teacher rl needs --teacher-checkpoint models/x.npz")
+        return D.RLTeacher(args.teacher_checkpoint)
     from napoleon.llm import make_client
 
     client = make_client(args.teacher_model, args.teacher_base_url, no_think=True)
@@ -49,7 +53,9 @@ def _examples(args: argparse.Namespace) -> list[D.Example]:
     teacher = _teacher(args) if args.teacher != "greedy" else None
     if args.sources:
         return D.examples_from_runs(args.sources, teacher)
-    return D.greedy_examples(_seeds(args.seeds), turns=args.turns)
+    if args.teacher == "llm":
+        teacher = None  # an LLM teacher relabels recorded runs; fresh games come from greedy
+    return D.greedy_examples(_seeds(args.seeds), turns=args.turns, teacher=teacher)
 
 
 def run(args: argparse.Namespace) -> int:
