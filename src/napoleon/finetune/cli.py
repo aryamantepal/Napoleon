@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 from napoleon.finetune import data as D
 from napoleon.finetune.mlx import (
@@ -101,7 +102,12 @@ def _run(args: argparse.Namespace) -> int:
             adapter=args.adapter,
             log=lambda line: print(line, file=sys.stderr, flush=True),
         )
-        print(json.dumps({"out": str(args.out), "iterations": rows}, indent=2))
+        adapter = Path(args.out) / "adapters"
+        print(
+            json.dumps(
+                {"out": str(args.out), "adapter": str(adapter), "iterations": rows}, indent=2
+            )
+        )
         return 0
     # eval
     require_mlx()

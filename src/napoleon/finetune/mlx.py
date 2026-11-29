@@ -19,6 +19,17 @@ DEFAULT_MODEL = "mlx-community/Qwen3-1.7B-4bit"
 ADAPTER_FILE = "adapters.safetensors"
 
 
+def resolve_adapter(path: str | Path | None) -> Path | None:
+    """Accept a LoRA adapter folder or a DAgger work folder (which keeps it in ``adapters/``)."""
+    if path is None:
+        return None
+    path = Path(path)
+    nested = path / "adapters"
+    if not (path / ADAPTER_FILE).exists() and (nested / ADAPTER_FILE).exists():
+        return nested
+    return path
+
+
 class MLXUnavailable(RuntimeError):
     pass
 
@@ -48,7 +59,8 @@ class MLXClient:
         from mlx_lm import load
 
         self.model = model
-        self.adapter_path = str(adapter_path) if adapter_path else None
+        resolved = resolve_adapter(adapter_path)
+        self.adapter_path = str(resolved) if resolved else None
         self.temperature = temperature
         self._model, self._tokenizer = load(model, adapter_path=self.adapter_path)
 
