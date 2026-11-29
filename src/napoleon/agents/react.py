@@ -20,6 +20,7 @@ from napoleon.agents.tools import TOOL_DOCS, SnapshotTools, ToolError
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, extract_json, make_client
 from napoleon.schema import Snapshot
+from napoleon.stance import stance_section
 from napoleon.usage import Usage
 
 REACT_FORMAT = """\
@@ -73,9 +74,12 @@ class ReActAgent:
         shots: int = 0,
         demos: str | None = None,
         cot: bool = True,
+        stance: str = "none",
     ) -> None:
         self._client = client
         self.cot = cot
+        self.stance = stance
+        self._stance = stance_section(stance)  # rejects an unknown name
         self.fewshot = make_fewshot(shots, demos, cot)
         self.max_inner_steps = max_inner_steps
         self.max_retries = max_retries
@@ -96,6 +100,7 @@ class ReActAgent:
             "max_retries": self.max_retries,
             "max_tokens": self.max_tokens,
             "cot": self.cot,
+            "stance": self.stance,
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
 
@@ -109,7 +114,9 @@ class ReActAgent:
         prompt = render_snapshot(snapshot, tiles=False, legal=False)
         if self.recent:
             prompt += "\nYour recent actions, oldest first:\n" + "\n".join(self.recent)
-        system = SYSTEM_PROMPT + ("" if self.cot else "\n" + NO_COT_NOTE) + self.lessons
+        system = (
+            SYSTEM_PROMPT + ("" if self.cot else "\n" + NO_COT_NOTE) + self.lessons + self._stance
+        )
         shots = self.fewshot.messages(snapshot, "thought") if self.fewshot else []
         messages = [
             {"role": "system", "content": system},

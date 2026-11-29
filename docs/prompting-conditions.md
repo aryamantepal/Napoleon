@@ -8,6 +8,12 @@ Every LLM agent (`direct`, `react`, `reflexion`, `voyager`, `continual`) takes t
 
 The condition (`shots`, `cot`, `demos`, `demo_pool`) is stored in the run header's `config`. `napoleon sweep --shots 0 3` runs both, writing `<scenario>-seed<N>-shots3.jsonl` for the few-shot cells (zero-shot file names are unchanged, so old sweeps still resume). Non-LLM agents run once. `sweep` and `report` group by agent, shots, cot and scenario, and `runs.csv` and `summary.csv` have `shots` and `cot` columns.
 
+## Strategy stances
+
+`--stance {none,aggressive,science,expansion}` (default `none`) adds a short stated strategy to the prompt, to measure whether telling the model what to aim for changes how it plays. The texts live in `napoleon.stance` and only mention what the fake game supports: warriors fighting barbarians by moving onto them, settlers and new cities, research, and the production items.
+
+`direct`, `react` and `voyager` append a `# Stance` section to the system prompt; `reflexion` passes the option to its base agent. `continual` instead starts its editable strategy prompt from the default text plus the stance, so the refiner may later rewrite it. The stance is stored in the run header's `config` (runs without one read as `none`). `napoleon sweep --stances none aggressive` runs both for LLM agents, writing `<scenario>-seed<N>-stance-aggressive.jsonl` for the non-default cells, and `sweep` and `report` split results by it, with a `stance` column in `runs.csv`, `summary.csv` and `summary.md`.
+
 ## Where demonstrations come from
 
 By default the greedy agent is rolled out on the fake game on seeds 1000 to 1005 (both scenarios, 40 turns), and every step it took is a candidate, with end-of-turn steps thinned to one per game. Greedy's one-line reason is the demonstration's reasoning. `napoleon demos --out demos.jsonl` writes the same pool to a file, `napoleon demos --from runs/greedy.jsonl --out demos.jsonl` builds it from a finished fake-game run by replaying it (the replay must reproduce every recorded snapshot hash), and the file can be edited by hand.

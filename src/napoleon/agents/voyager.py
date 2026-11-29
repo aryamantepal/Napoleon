@@ -36,6 +36,7 @@ from napoleon.skills import (
     parse_skill,
     verify_skill,
 )
+from napoleon.stance import stance_section
 from napoleon.usage import Usage
 
 DEFAULT_LIBRARY = Path("runs/skills/library.json")
@@ -133,9 +134,12 @@ class VoyagerAgent:
         demos: str | None = None,
         cot: bool = True,
         turn_log: bool = False,
+        stance: str = "none",
     ) -> None:
         self._client = client
         self.cot = cot
+        self.stance = stance
+        self._stance = stance_section(stance)  # rejects an unknown name
         self.turn_log = TurnLog() if turn_log else None
         self.fewshot = make_fewshot(shots, demos, cot)
         self.library = SkillLibrary(skills_path, max_skills=max_skills)
@@ -164,6 +168,7 @@ class VoyagerAgent:
             "skills_loaded": self.loaded,
             "verify": self.verify,
             "cot": self.cot,
+            "stance": self.stance,
             "turn_log": self.turn_log is not None,
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
@@ -196,7 +201,10 @@ class VoyagerAgent:
 
         shots = self.fewshot.messages(snapshot, "thought") if self.fewshot else []
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT + ("" if self.cot else "\n" + NO_COT_NOTE)},
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT + ("" if self.cot else "\n" + NO_COT_NOTE) + self._stance,
+            },
             *shots,
             {"role": "user", "content": self._prompt(snapshot)},
         ]

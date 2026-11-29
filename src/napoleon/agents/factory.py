@@ -5,8 +5,9 @@ from __future__ import annotations
 from napoleon.agents import AGENTS, LLM_AGENTS
 from napoleon.llm import LLMClient
 
-# The prompting condition: few-shot demonstrations and whether to ask for reasoning.
-CONDITION = ("shots", "demos", "cot")
+# The prompting condition: few-shot demonstrations, whether to ask for reasoning, and a stated
+# strategy stance.
+CONDITION = ("shots", "demos", "cot", "stance")
 # Agents without memory can be shown their own moves this turn (off by default).
 STATELESS = ("turn_log",)
 

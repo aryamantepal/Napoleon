@@ -11,6 +11,7 @@ from napoleon import __version__
 from napoleon.agents import AGENTS, LLM_AGENTS
 from napoleon.agents.factory import make_agent
 from napoleon.llm import API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MODEL, LLMError
+from napoleon.stance import STANCE_NAMES
 
 
 def _add_llm_options(parser: argparse.ArgumentParser) -> None:
@@ -142,6 +143,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--shots", type=int, default=0, help="few-shot demonstrations per prompt (0 = zero-shot)"
     )
 
+    run.add_argument(
+        "--stance",
+        choices=STANCE_NAMES,
+        default="none",
+        help="a stated strategy added to the prompt (continual: the starting strategy)",
+    )
+
     refl = run.add_argument_group("episodes and memory")
     refl.add_argument("--episodes", type=int, default=1, help="games to play in a row")
     refl.add_argument(
@@ -193,6 +201,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=[0],
         help="few-shot counts to compare, for example 0 3 (LLM agents only)",
+    )
+    sweep.add_argument(
+        "--stances",
+        nargs="+",
+        choices=STANCE_NAMES,
+        default=["none"],
+        help="strategy stances to compare, for example none aggressive (LLM agents only)",
     )
 
     demos = sub.add_parser(
@@ -488,6 +503,7 @@ def _agent_options(args: argparse.Namespace) -> dict:
         "turn_log": args.turn_log or None,
         "demos": args.demos,
         "shots": args.shots if isinstance(args.shots, int) else None,
+        "stance": args.stance if isinstance(getattr(args, "stance", None), str) else None,
         "max_inner_steps": args.max_inner_steps,
         "checkpoint": args.checkpoint,
         "sample": args.sample,
@@ -567,13 +583,13 @@ def _sweep(args: argparse.Namespace) -> int:
     def factory(cell: Cell):
         # Learning agents get their own memory and skill files per cell, so cells never share
         # lessons and can run in parallel.
-        tag = f"{cell.agent}-{cell.stem}"  # the stem carries scenario, seed and shots
+        tag = f"{cell.agent}-{cell.stem}"  # the stem carries scenario, seed, shots and stance
         agent = make_agent(
             cell.agent,
             client,
             memory_path=out / "memory" / f"{tag}.jsonl",
             skills_path=out / "skills" / f"{tag}.json",
-            **{**_agent_options(args), "shots": cell.shots},
+            **{**_agent_options(args), "shots": cell.shots, "stance": cell.stance},
         )
         if hasattr(agent, "memory"):
             agent.memory.clear()
@@ -586,7 +602,10 @@ def _sweep(args: argparse.Namespace) -> int:
         state = (
             "skipped" if result.skipped else f"error: {result.error}" if result.error else "done"
         )
-        print(f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots}] {state}", file=sys.stderr)
+        print(
+            f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots} stance {c.stance}] {state}",
+            file=sys.stderr,
+        )
 
     results = run_sweep(
         args.agents,
@@ -601,6 +620,7 @@ def _sweep(args: argparse.Namespace) -> int:
         resume=args.resume,
         on_done=progress,
         shots=args.shots,
+        stances=args.stances,
     )
     summary, _ = write_report(out)
     print((out / "summary.md").read_text(encoding="utf-8"))
