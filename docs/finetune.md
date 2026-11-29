@@ -20,6 +20,7 @@ alone with `--no-cot`), in mlx-lm's chat JSONL format (`train.jsonl`, `valid.jso
 Teachers:
 
 - `greedy` (default): the rule-based greedy agent's action. This is behavior cloning, free, and always legal. Data is either fresh greedy games on seeds 2000 and up (away from the evaluation seeds and the few-shot pool) or the states of recorded fake-game runs (`--from runs/x.jsonl`, replayed with hash checks).
+- `rl` (`--teacher rl --teacher-checkpoint models/ppo.npz`): a trained RL policy labels the states and, for `sft`, plays the fresh games. A PPO policy samples as it did in evaluation (seeded), so the student can learn past greedy's rules. It inherits the policy's habits, including settling in place on a bad opening.
 - `llm` (`--teacher llm --teacher-model qwen3.8:27b-mlx`): a stronger model served by Ollama labels the states. Optional, since an 18 GB model is tight on 24 GB next to the student. Its answer must be one of the legal actions, otherwise greedy answers instead (the count is `LLMTeacher.fallbacks`).
 
 ## Process reward
