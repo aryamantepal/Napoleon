@@ -24,6 +24,7 @@ from napoleon.agents.prompting import (
     render_snapshot,
     retry_note,
 )
+from napoleon.diary import DEFAULT_WINDOW, Diary
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, clean_reply, extract_json, make_client
 from napoleon.schema import Action, Snapshot
@@ -136,8 +137,11 @@ class VoyagerAgent:
         cot: bool = True,
         turn_log: bool = False,
         stance: str = "none",
+        diary: bool = False,
+        diary_window: int = DEFAULT_WINDOW,
     ) -> None:
         self._client = client
+        self.diary = Diary(diary_window) if diary else None
         self.cot = cot
         self.stance = stance
         self._stance = stance_section(stance)  # rejects an unknown name
@@ -171,6 +175,8 @@ class VoyagerAgent:
             "cot": self.cot,
             "stance": self.stance,
             "turn_log": self.turn_log is not None,
+            "diary": self.diary is not None,
+            **({"diary_window": self.diary.window} if self.diary else {}),
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
 
@@ -180,15 +186,25 @@ class VoyagerAgent:
         self.loaded = len(self.library)
         if self.turn_log:
             self.turn_log.reset()
+        if self.diary:
+            self.diary.reset()
         if self.fewshot:
             self.fewshot.reset(seed)
 
     # Deciding -----------------------------------------------------------------------
 
     def act(self, snapshot: Snapshot) -> Decision:
+        written, events = self.diary.update(snapshot, self.client) if self.diary else (None, ())
         decision = self._decide(snapshot)
         if self.turn_log:
             self.turn_log.note(snapshot, decision.action)
+        if self.diary:
+            self.diary.note(snapshot, decision.action)
+        if written is not None:
+            usage = (decision.usage or Usage()) + written
+            decision = Decision(
+                decision.action, decision.reasoning, usage, decision.events + events
+            )
         return decision
 
     def _decide(self, snapshot: Snapshot) -> Decision:
@@ -239,6 +255,8 @@ class VoyagerAgent:
             text += "\n\nYour skill library is empty."
         if self.turn_log:
             text += self.turn_log.render(snap)
+        if self.diary:
+            text += self.diary.render()
         return text
 
     def _interpret(self, text: str, snap: Snapshot) -> _Chosen | _Rejected:

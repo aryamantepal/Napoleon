@@ -11,8 +11,9 @@ from napoleon.llm import LLMClient
 # The prompting condition: few-shot demonstrations, whether to ask for reasoning, and a stated
 # strategy stance.
 CONDITION = ("shots", "demos", "cot", "stance")
-# Agents without memory can be shown their own moves this turn (off by default).
-STATELESS = ("turn_log",)
+# Agents without memory can be shown their own moves this turn, and keep a per-turn diary
+# (both off by default).
+STATELESS = ("turn_log", "diary", "diary_window")
 
 # Options each LLM agent understands. Anything else in ``options`` is ignored, and ``None``
 # means "use the agent's default", so one options dict can serve every agent.

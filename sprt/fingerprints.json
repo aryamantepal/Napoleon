@@ -62,6 +62,14 @@
       ],
       "fingerprint": "124c58a5dcde7dd5"
     },
+    "direct+turn_log+diary": {
+      "agent": "direct",
+      "args": [
+        "--turn-log",
+        "--diary"
+      ],
+      "fingerprint": "dbf87b9ccb9c6dca"
+    },
     "engine": {
       "agent": "engine",
       "args": [],

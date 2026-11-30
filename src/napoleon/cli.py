@@ -66,6 +66,15 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="direct, voyager: show the agent the actions it chose so far this turn",
     )
+    llm.add_argument(
+        "--diary",
+        action="store_true",
+        help="direct, voyager: after each turn write a five-field diary entry (CivBench); the "
+        "last --diary-window entries go into every prompt",
+    )
+    llm.add_argument(
+        "--diary-window", type=int, default=None, metavar="K", help="diary entries shown (5)"
+    )
     llm.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
     llm.add_argument("--price-in", type=float, default=0.0, help="USD per million input tokens")
     llm.add_argument("--price-out", type=float, default=0.0, help="USD per million output tokens")
@@ -280,6 +289,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=STANCE_NAMES,
         default=["none"],
         help="strategy stances to compare, for example none aggressive (LLM agents only)",
+    )
+    sweep.add_argument(
+        "--diaries",
+        nargs="+",
+        choices=["off", "on"],
+        default=None,
+        help="compare without and with the per-turn diary, for example off on (direct and "
+        "voyager only; default: --diary or off)",
     )
 
     demos = sub.add_parser(
@@ -885,6 +902,8 @@ def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
         "max_tokens": args.max_tokens,
         "cot": args.cot,
         "turn_log": args.turn_log or None,
+        "diary": args.diary or None,
+        "diary_window": args.diary_window,
         "demos": args.demos,
         "shots": args.shots if isinstance(args.shots, int) else None,
         "stance": args.stance if isinstance(getattr(args, "stance", None), str) else None,
@@ -1018,7 +1037,12 @@ def _sweep(args: argparse.Namespace) -> int:
             client,
             memory_path=out / "memory" / f"{tag}.jsonl",
             skills_path=out / "skills" / f"{tag}.json",
-            **{**_agent_options(args), "shots": cell.shots, "stance": cell.stance},
+            **{
+                **_agent_options(args),
+                "shots": cell.shots,
+                "stance": cell.stance,
+                "diary": cell.diary or None,
+            },
         )
         if hasattr(agent, "memory"):
             agent.memory.clear()
@@ -1032,7 +1056,8 @@ def _sweep(args: argparse.Namespace) -> int:
             "skipped" if result.skipped else f"error: {result.error}" if result.error else "done"
         )
         print(
-            f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots} stance {c.stance}] {state}",
+            f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots} stance {c.stance}"
+            f"{' diary' if c.diary else ''}] {state}",
             file=sys.stderr,
         )
 
@@ -1050,6 +1075,7 @@ def _sweep(args: argparse.Namespace) -> int:
         on_done=progress,
         shots=args.shots,
         stances=args.stances,
+        diaries=[d == "on" for d in args.diaries] if args.diaries else [args.diary],
     )
     summary, _ = write_report(out)
     print((out / "summary.md").read_text(encoding="utf-8"))

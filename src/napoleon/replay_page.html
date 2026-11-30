@@ -305,6 +305,14 @@ function agentEvent(ev) {
       `strategy ${ev.prompt_chars} chars` + (bad.length ? `; failed passes: ${bad.join(", ")}` : "");
   }
   if (ev.type === "harness_rollback") return `Harness rolled back (${ev.reason}); now generation ${ev.generation}`;
+  if (ev.type === "diary") {
+    if (!ev.entry) return `Diary for turn ${ev.turn} not written: ${ev.error}`;
+    const e = ev.entry;
+    const parts = ["tactical", "strategic", "tooling", "planning", "hypothesis"].filter(k => e[k]).map(k => `${k}: ${e[k]}`);
+    const at = t => (t !== null && typeof t === "object") ? `(${t.q},${t.r})` : String(t);
+    const intents = (e.intents || []).map(i => `${i.type}${i.command ? " " + i.command : ""} ${at(i.target)} by turn ${i.by_turn}`);
+    return `Diary, turn ${ev.turn}: ` + parts.join(" · ") + (intents.length ? ` · intents: ${intents.join("; ")}` : "");
+  }
   return JSON.stringify(ev);
 }
 
