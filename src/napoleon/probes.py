@@ -17,13 +17,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import random
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from napoleon.agents.base import Agent
+from napoleon.agents.base import Agent, Decision
 from napoleon.llm import LLMResponse, Message
+from napoleon.schema import EndTurn, Snapshot
 from napoleon.usage import Usage
 
 LOCK_PATH = Path("sprt/fingerprints.json")
@@ -59,9 +61,14 @@ class Probe:
         return frozenset(a[2:].replace("-", "_") for a in self.args if a.startswith("--"))
 
 
-# One probe per agent in its default configuration, and one per prompting condition on the
-# agent it was built for. A new opt-in behaviour adds a probe here.
+# The engine probe plays EnginePolicy, which lives here and not in napoleon.agents, so its
+# fingerprint moves only when the game does (napoleon.gate treats that as an engine change).
+ENGINE = "engine"
+
+# The engine probe, then one probe per agent in its default configuration, and one per
+# prompting condition on the agent it was built for. A new opt-in behaviour adds a probe here.
 PROBES: tuple[Probe, ...] = (
+    Probe(ENGINE, ENGINE),
     Probe("random", "random"),
     Probe("greedy", "greedy"),
     Probe("rl-ppo", "rl", ("--checkpoint", "models/ppo.npz")),
@@ -135,6 +142,24 @@ class ProbeClient:
         return json.dumps({"thought": "probe", "reasoning": "probe", "action": json.loads(choice)})
 
 
+class EnginePolicy:
+    """A fixed, seeded random legal policy: ends the turn half the time it may."""
+
+    name = ENGINE
+
+    def __init__(self) -> None:
+        self._rng = random.Random(0)
+
+    def reset(self, seed: int) -> None:
+        self._rng = random.Random(f"engine-probe:{seed}")
+
+    def act(self, snapshot: Snapshot) -> Decision:
+        legal = list(snapshot.legal_actions)
+        if EndTurn() in legal and self._rng.random() < 0.5:
+            return Decision(EndTurn())
+        return Decision(self._rng.choice(legal))
+
+
 def probe_args(probe: Probe, workdir: Path) -> argparse.Namespace:
     """The parsed `napoleon run` arguments for ``probe``, with its files kept in ``workdir``."""
     from napoleon.cli import build_parser
@@ -148,6 +173,8 @@ def probe_args(probe: Probe, workdir: Path) -> argparse.Namespace:
 def build_probe_agent(probe: Probe, client: ProbeClient, workdir: Path) -> Agent:
     from napoleon.cli import build_agent
 
+    if probe.agent == ENGINE:
+        return EnginePolicy()
     return build_agent(probe_args(probe, workdir), client=client)
 
 

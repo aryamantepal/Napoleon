@@ -10,6 +10,7 @@ from napoleon.gate import MAX_WIDTH, base_lock, check, policy_problems
 from napoleon.sprt import SPRT, GameRow, SideInfo, SPRTReport, SPRTSettings, outcome, summarize
 
 BASE = {
+    "engine": {"agent": "engine", "args": [], "fingerprint": "e0"},
     "greedy": {"agent": "greedy", "args": [], "fingerprint": "g0"},
     "direct": {"agent": "direct", "args": [], "fingerprint": "d0"},
     "direct+turn_log": {"agent": "direct", "args": ["--turn-log"], "fingerprint": "t0"},
@@ -194,6 +195,35 @@ def test_removed_probes_need_nothing():
     assert v.ok and any("removed" in line for line in v.lines)
 
 
+ENGINE_MOVED = {"agent": "engine", "args": [], "fingerprint": "e1"}
+AGENTS_MOVED = {
+    "greedy": {"agent": "greedy", "args": [], "fingerprint": "g1"},
+    "direct": {"agent": "direct", "args": [], "fingerprint": "d1"},
+}
+
+
+def test_an_engine_change_alone_needs_no_sprt_even_though_agents_moved():
+    head = lock(engine=ENGINE_MOVED, **AGENTS_MOVED)
+    v = check(lock(), head, [], ["src/napoleon/fake/game.py", "tests/test_formal_engine.py"])
+    assert v.ok and "engine changed" in v.lines[0] and "`greedy`" in v.lines[0]
+
+
+def test_an_engine_change_with_agent_code_fails():
+    head = lock(engine=ENGINE_MOVED, **AGENTS_MOVED)
+    files = ["src/napoleon/fake/game.py", "src/napoleon/agents/greedy.py"]
+    v = check(lock(), head, [], files)
+    assert not v.ok and "agents/greedy.py" in v.lines[0]
+
+
+def test_an_engine_change_with_a_new_probe_fails():
+    head = lock(engine=ENGINE_MOVED, **{"direct__turn_log__diary": ADDED})
+    assert not check(lock(), head, [], ["src/napoleon/fake/game.py"]).ok
+
+
+def test_an_engine_change_needs_the_changed_files():
+    assert not check(lock(), lock(engine=ENGINE_MOVED), []).ok
+
+
 fps = st.sampled_from(["a", "b", "c"])
 
 
@@ -202,6 +232,8 @@ fps = st.sampled_from(["a", "b", "c"])
     st.dictionaries(st.sampled_from(sorted(BASE)), fps),
 )
 def test_with_no_reports_the_gate_passes_iff_no_probe_changed_or_was_added(old, new):
+    old.pop("engine", None)
+    new.pop("engine", None)  # an engine change has its own rule, tested above
     base = {n: {**BASE[n], "fingerprint": fp} for n, fp in old.items()}
     head = {n: {**BASE[n], "fingerprint": fp} for n, fp in new.items()}
     moved = any(n not in base or base[n]["fingerprint"] != head[n]["fingerprint"] for n in head)

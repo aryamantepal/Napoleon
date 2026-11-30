@@ -10,6 +10,11 @@ compares the lock on the base branch with the pull request's and requires:
   of the same agent with a strict subset of its flags, both at the new code, that reached a
   decision (H0 or H1). An opt-in condition must be measured; it need not win, because the
   default behaviour it sits beside is unchanged (its fingerprint did not move).
+- **Engine changes.** When the ``engine`` probe moves, the game itself changed, and agent
+  fingerprints may move with it without any agent changing. Such a pull request may not change
+  any other code under ``src/`` or ``models/`` (an engine change comes alone, so every agent
+  change is measured on one game), and then needs no SPRT: the engine is gated by its formal
+  checks instead (``tests/test_formal_engine.py``).
 
 A report counts only if its fingerprints are the ones in the locks (so it tested this code),
 it replays consistently (``sprt.replay_report``), and its test is no looser than ``MAX_WIDTH``
@@ -25,12 +30,14 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from napoleon.probes import LOCK_PATH, fingerprints, parse_lock
+from napoleon.probes import ENGINE, LOCK_PATH, fingerprints, parse_lock
 from napoleon.sprt import SPRTReport, replay_report
 
 REPORTS_DIR = Path("sprt/reports")
 MAX_WIDTH = 200.0  # Elo between H0 and H1
 MAX_ERROR = 0.1  # alpha and beta
+# Files an engine change may touch under src/ and models/.
+ENGINE_PATHS = ("src/napoleon/fake/", "src/napoleon/hexgrid.py")
 
 Lock = dict[str, dict[str, object]]
 
@@ -77,12 +84,21 @@ def _usable(path: Path, report: SPRTReport) -> list[str]:
     return [f"{path}: {p}" for p in replay_report(report) + policy_problems(report)]
 
 
-def check(base: Lock | None, head: Lock, reports: list[tuple[Path, SPRTReport]]) -> Verdict:
-    """Decide whether the change from ``base`` to ``head`` is backed by ``reports``."""
+def check(
+    base: Lock | None,
+    head: Lock,
+    reports: list[tuple[Path, SPRTReport]],
+    changed_files: list[str] | None = None,
+) -> Verdict:
+    """Decide whether the change from ``base`` to ``head`` is backed by ``reports``.
+
+    ``changed_files`` (paths relative to the repository) is needed only for an engine change."""
     v = Verdict()
     if base is None:
         v.note("the base branch has no fingerprint lock, so there is nothing to compare")
         return v
+    if ENGINE in base and ENGINE in head and _fp(base, ENGINE) != _fp(head, ENGINE):
+        return _engine_change(v, base, head, changed_files)
     changed = sorted(n for n in head if n in base and _fp(head, n) != _fp(base, n))
     added = sorted(n for n in head if n not in base)
     removed = sorted(n for n in base if n not in head)
@@ -166,6 +182,45 @@ def check(base: Lock | None, head: Lock, reports: list[tuple[Path, SPRTReport]])
     return v
 
 
+def _engine_change(v: Verdict, base: Lock, head: Lock, changed_files: list[str] | None) -> Verdict:
+    moved = sorted(n for n in head if n != ENGINE and n in base and _fp(head, n) != _fp(base, n))
+    if changed_files is None:
+        v.fail("the engine changed, but the changed files are unknown")
+        return v
+    other = sorted(
+        f
+        for f in changed_files
+        if f.startswith(("src/", "models/")) and not f.startswith(ENGINE_PATHS)
+    )
+    added = sorted(n for n in head if n not in base)
+    if other or added:
+        v.fail(
+            "the engine changed together with other code ("
+            + ", ".join(f"`{f}`" for f in other + added)
+            + "); an engine change comes alone, so each agent change is measured on one game"
+        )
+        return v
+    v.note(
+        "the engine changed (gated by its formal checks, tests/test_formal_engine.py); agent "
+        "fingerprints that moved with it need no SPRT: "
+        + (", ".join(f"`{n}`" for n in moved) or "none")
+    )
+    return v
+
+
+def changed_paths(base_ref: str) -> list[str]:
+    """Files changed on this branch since it left ``base_ref``."""
+    proc = subprocess.run(
+        ["git", "diff", "--name-only", f"{base_ref}...HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git diff {base_ref}...HEAD: {proc.stderr.strip()}")
+    return [line for line in proc.stdout.splitlines() if line]
+
+
 def load_reports(root: Path = REPORTS_DIR) -> tuple[list[tuple[Path, SPRTReport]], list[str]]:
     reports, errors = [], []
     for path in sorted(root.glob("*.json")) if root.exists() else []:
@@ -207,7 +262,7 @@ def run_gate(base_ref: str) -> Verdict:
     reports, errors = load_reports()
     for e in errors:
         v.fail(e)
-    result = check(base_lock(base_ref), head, reports)
+    result = check(base_lock(base_ref), head, reports, changed_paths(base_ref))
     v.ok = v.ok and result.ok
     v.lines += result.lines
     return v

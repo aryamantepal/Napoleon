@@ -7,7 +7,8 @@ what the numbers mean, and what the gate accepts.
 ## What counts as a behaviour change
 
 A **probe** is an agent plus `napoleon run` flags, such as `direct+turn_log` =
-`--agent direct --turn-log` (the list is `PROBES` in `napoleon/probes.py`). Its
+`--agent direct --turn-log` (the list is `PROBES` in `napoleon/probes.py`). The `engine` probe
+is not an agent; see engine changes below. Its
 **fingerprint** is a hash of everything the agent does on four fixed 60-turn fake games
 (default seeds 0 and 1, bad_opening, skirmish). That covers every prompt it sends, every action
 and reasoning it returns, every result and the final snapshot. LLM agents talk to
@@ -94,6 +95,13 @@ request's:
   opt-in behaviour has to be measured, but it need not win. The default behaviour beside it is
   unchanged, because its fingerprint did not move.
 - **Removed probes** need nothing.
+- **Engine changes.** The `engine` probe plays a fixed seeded random policy that lives in
+  `probes.py`, not in `napoleon.agents`, so its fingerprint moves only when the game does. When
+  it moves, agent fingerprints may move with the game without any agent changing. Such a pull
+  request may change no other code under `src/` or `models/` than `napoleon/fake/` and
+  `hexgrid.py`. An engine change comes alone, so every agent change is measured on one game.
+  It then needs no SPRT, because the engine is gated by its formal checks
+  (`tests/test_formal_engine.py`, see [invariants](invariants.md)) instead.
 
 A report only counts if its fingerprints match the locks, so it tested this code. It must also
 replay: outcomes must follow from the scores, each LLR must follow from the counts, the decision

@@ -15,6 +15,7 @@ from support import new_env, play_random
 
 from napoleon.agents.prompting import direct_messages, parse_reply
 from napoleon.probes import (
+    ENGINE,
     LOCK_PATH,
     PROBES,
     Probe,
@@ -48,7 +49,7 @@ def test_every_probe_has_a_unique_name_and_a_known_agent():
 
     names = [p.name for p in PROBES]
     assert len(names) == len(set(names))
-    assert all(p.agent in AGENTS for p in PROBES)
+    assert all(p.agent in AGENTS or p.name == p.agent == ENGINE for p in PROBES)
     with pytest.raises(ValueError):
         get_probe("no-such-probe")
 
@@ -104,6 +105,20 @@ def test_a_policy_change_changes_the_fingerprint(monkeypatch):
     probe = get_probe("greedy")
     before = fingerprint(probe, ROOT)
     monkeypatch.setattr(greedy, "BUILD_ORDER", tuple(reversed(greedy.BUILD_ORDER)))
+    assert fingerprint(probe, ROOT) != before
+
+
+def test_the_engine_probe_moves_with_the_game_and_not_with_agents(monkeypatch):
+    import napoleon.agents.prompting as prompting
+    import napoleon.fake.game as game
+    from napoleon.agents import greedy
+
+    probe = get_probe(ENGINE)
+    before = fingerprint(probe, ROOT)
+    monkeypatch.setattr(greedy, "REACH", 1)
+    monkeypatch.setattr(prompting, "SYSTEM_PROMPT", prompting.SYSTEM_PROMPT + " ")
+    assert fingerprint(probe, ROOT) == before
+    monkeypatch.setattr(game, "HEAL_PER_TURN", game.HEAL_PER_TURN + 1)
     assert fingerprint(probe, ROOT) != before
 
 
