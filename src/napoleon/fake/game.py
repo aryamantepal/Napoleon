@@ -34,7 +34,7 @@ from napoleon.schema import (
     Yields,
 )
 
-SCENARIOS = ("default", "bad_opening")
+SCENARIOS = ("default", "bad_opening", "skirmish")
 
 TERRAIN_YIELDS: dict[str, Yields] = {
     "grassland": Yields(food=2),
@@ -86,6 +86,17 @@ BARBARIAN_FIRST_TURN = 8
 BARBARIAN_EVERY = 10
 MAX_BARBARIANS = 2
 RIVAL_EXPANDS_EVERY = 20
+
+# Skirmish: a city and three warriors against barbarian waves. Waves start on turn 2 and
+# arrive every 3 turns, up to 4 alive at once; two barbarians are already camped near the
+# city on turn 1. Each barbarian destroyed is worth KILL_POINTS of score, in skirmish only.
+SKIRMISH_MAX_TURNS = 30
+SKIRMISH_ESCORT = 3
+SKIRMISH_CAMP = 2
+KILL_POINTS = 3
+# scenario -> (first wave turn, turns between waves, most barbarians alive)
+WAVES = {"skirmish": (2, 3, 4)}
+DEFAULT_WAVES = (BARBARIAN_FIRST_TURN, BARBARIAN_EVERY, MAX_BARBARIANS)
 
 MIN_CITY_DISTANCE = 3
 SIGHT = 2
@@ -165,6 +176,7 @@ class FakeCivGame:
     def __init__(self, radius: int = 7, max_turns: int = 100) -> None:
         self.radius = radius
         self.max_turns = max_turns
+        self._configured_turns = max_turns
         self._initialized = False
 
     # GameBackend -----------------------------------------------------------------
@@ -178,6 +190,10 @@ class FakeCivGame:
         self.turn = 1
         self.gold = 10.0 if scenario == "default" else 0.0
         self.rival_score = 0
+        self.kills = 0
+        self.max_turns = self._configured_turns
+        if scenario == "skirmish":
+            self.max_turns = min(self.max_turns, SKIRMISH_MAX_TURNS)
         self.met_rival = False
         self.tech = _Tree(TECHS)
         self.civics = _Tree(CIVICS)
@@ -283,7 +299,8 @@ class FakeCivGame:
         ncities = sum(1 for c in self.cities.values() if c.owner == self.PLAYER)
         buildings = sum(len(c.buildings) for c in self.cities.values() if c.owner == self.PLAYER)
         return (
-            5 * ncities
+            KILL_POINTS * self.kills * (self.scenario == "skirmish")
+            + 5 * ncities
             + 2 * pop
             + 3 * len(self.tech.completed)
             + 2 * len(self.civics.completed)
@@ -320,6 +337,19 @@ class FakeCivGame:
             self.terrain[start] = "grassland"
             self._new_unit("settler", start)
             self._new_unit("warrior", neighbors(start)[0])
+        elif self.scenario == "skirmish":
+            start = origin
+            for c in [start, *neighbors(start)]:
+                if self.terrain[c] in IMPASSABLE:
+                    self.terrain[c] = "plains"
+            self.terrain[start] = "grassland"
+            self._new_city(self.PLAYER, start)
+            for n in neighbors(start)[:SKIRMISH_ESCORT]:
+                self._new_unit("warrior", n)
+            for _ in range(SKIRMISH_CAMP):
+                spot = self._barbarian_spot()
+                if spot is not None:
+                    self._new_unit("warrior", spot, owner=self.BARBARIANS)
         else:
             # Bad opening: a lone settler on poor land near the edge, no escort, no gold.
             start = Coord(q=-(self.radius - 2), r=self.radius - 2)
@@ -342,6 +372,12 @@ class FakeCivGame:
         city = _City(id=self._take_id(), owner=owner, name=name, coord=coord, is_capital=not own)
         self.cities[city.id] = city
         return city
+
+    def _remove(self, unit: _Unit) -> None:
+        """Delete a unit; a barbarian that dies counts as a kill for the player."""
+        del self.units[unit.id]
+        if unit.owner == self.BARBARIANS:
+            self.kills += 1
 
     def _take_id(self) -> int:
         i = self._next_id
@@ -542,20 +578,20 @@ class FakeCivGame:
         att.moves_left = 0
         att.fortified = False
         if UNIT_STRENGTH[dfn.type] == 0:
-            del self.units[dfn.id]
+            self._remove(dfn)
             att.coord = dfn.coord
             return [f"{self._label(att)} captured {self._label(dfn)}"]
         dfn.hp -= self._damage(a, d)
         att.hp -= self._damage(d, a)
         if dfn.hp <= 0:
-            del self.units[dfn.id]
+            self._remove(dfn)
             events.append(f"{self._label(att)} destroyed {self._label(dfn)}")
             if att.hp > 0:
                 att.coord = dfn.coord
         else:
             events.append(f"{self._label(att)} attacked {self._label(dfn)} ({dfn.hp} hp left)")
         if att.hp <= 0:
-            del self.units[att.id]
+            self._remove(att)
             events.append(f"{self._label(att)} died attacking")
         self._update_sight()
         return events
@@ -579,7 +615,7 @@ class FakeCivGame:
             b = min(near, key=lambda u: (u.hp, u.id))
             b.hp -= self._damage(self._city_strength(city), UNIT_STRENGTH[b.type])
             if b.hp <= 0:
-                del self.units[b.id]
+                self._remove(b)
                 events.append(f"{city.name} destroyed {self._label(b)}")
             else:
                 events.append(f"{city.name} struck {self._label(b)} ({b.hp} hp left)")
@@ -596,7 +632,7 @@ class FakeCivGame:
             city.hp = MAX_HP // 2
             events.append(f"{city.name} was pillaged and shrank to {city.population}")
         if att.hp <= 0:
-            del self.units[att.id]
+            self._remove(att)
             events.append(f"{self._label(att)} died at {city.name}")
         return events
 
@@ -604,26 +640,34 @@ class FakeCivGame:
         who = {self.PLAYER: "", self.RIVAL: "Carthaginian ", self.BARBARIANS: "barbarian "}
         return f"{who[u.owner]}{u.type} {u.id}"
 
+    def _barbarian_spot(self) -> Coord | None:
+        """A free land tile 4 to 5 from the nearest player city, chosen with the game rng."""
+        mine = [c for c in self.cities.values() if c.owner == self.PLAYER]
+        if not mine:
+            return None
+        occupied = {u.coord for u in self.units.values()}
+        spots = [
+            c
+            for c, t in self.terrain.items()
+            if t not in IMPASSABLE
+            and c not in occupied
+            and self._city_at(c) is None
+            and 4 <= min(distance(c, x.coord) for x in mine) <= 5
+        ]
+        return self.rng.choice(sorted(spots, key=lambda c: (c.q, c.r))) if spots else None
+
     def _barbarian_phase(self) -> list[str]:
         events = self._city_strikes()
         mine = [c for c in self.cities.values() if c.owner == self.PLAYER]
+        first, every, most = WAVES.get(self.scenario, DEFAULT_WAVES)
         if (
             mine
-            and sum(u.owner == self.BARBARIANS for u in self.units.values()) < MAX_BARBARIANS
-            and self.turn >= BARBARIAN_FIRST_TURN
-            and (self.turn - BARBARIAN_FIRST_TURN) % BARBARIAN_EVERY == 0
+            and sum(u.owner == self.BARBARIANS for u in self.units.values()) < most
+            and self.turn >= first
+            and (self.turn - first) % every == 0
         ):
-            occupied = {u.coord for u in self.units.values()}
-            spots = [
-                c
-                for c, t in self.terrain.items()
-                if t not in IMPASSABLE
-                and c not in occupied
-                and self._city_at(c) is None
-                and 4 <= min(distance(c, x.coord) for x in mine) <= 5
-            ]
-            if spots:
-                spot = self.rng.choice(sorted(spots, key=lambda c: (c.q, c.r)))
+            spot = self._barbarian_spot()
+            if spot is not None:
                 b = self._new_unit("warrior", spot, owner=self.BARBARIANS)
                 events.append(f"barbarians appeared ({self._label(b)})")
         targets = [u.coord for u in self.units.values() if u.owner == self.PLAYER]

@@ -284,7 +284,9 @@ def test_features_have_one_row_per_legal_action_and_policy_is_masked(game, rng_s
     for before, _, _, _ in play_random(env, snap, random.Random(rng_seed), max_steps=60):
         phi, state = F.step_features(before)
         assert phi.shape == (len(before.legal_actions), F.DIM) and state.shape == (F.STATE_DIM,)
-        assert np.all(np.isfinite(phi)) and np.all(np.abs(phi) <= 1.0 + 1e-9)
+        # The blocker count is clipped at 8 and divided by 5, so skirmish (a city, three
+        # warriors, research and civic) can reach 1.6.
+        assert np.all(np.isfinite(phi)) and np.all(np.abs(phi) <= 1.6 + 1e-9)
         _, p = segment_softmax(policy.logits(phi), np.array([0]), np.zeros(len(phi), dtype=int))
         assert p.shape == (len(before.legal_actions),) and abs(p.sum() - 1) < 1e-9
         assert agent.act(before).action in before.legal_actions

@@ -40,6 +40,18 @@ napoleon sweep --agents greedy rl --checkpoint models/ppo.npz --seeds 0-4 --turn
 
 The curve CSV has, per evaluation, the games trained so far, mean training return and score, the share of truncated games, and the greedy-style evaluation score per scenario on the held-out seeds (deterministic argmax policy, 50 turns).
 
+## The skirmish scenario
+
+`skirmish` is a short, combat-heavy fake-game scenario for training data (`--scenario skirmish` on `run`, `--scenarios skirmish` on `sweep`, `napoleon train --scenario skirmish`). It is not in the default scenario lists, so existing training and sweeps are unchanged.
+
+- Start: a founded capital on grassland at the map centre, three warriors beside it, no settler. Two barbarian warriors are camped 4 to 5 tiles from the city on turn 1.
+- Waves: from turn 2, a new barbarian warrior every 3 turns, up to 4 alive. Barbarians walk to the nearest unit or city and attack. Spawn tiles come from the game rng, so a seed always gives the same game.
+- Length: capped at 30 turns whatever `--turns` says.
+- Score: the usual score plus 3 for every barbarian destroyed, by a unit's attack, by the city's strike, or by dying on a defender. Other scenarios score no kills, so their scores and snapshots are unchanged. Losing a fight costs nothing directly, but a pillaged city shrinks and loses population score.
+- Reward: unchanged. The kill points reach it through the score delta.
+
+Mean final score on seeds 0-9 (30 turns): random 46.9, greedy 51.4, PPO 52.1 after 800 training games on skirmish alone (48.4 after 64, argmax evaluation during training). Most of the score is still the city and its research, and the city's own strike kills many barbarians for any agent, so the spread between agents is narrow. Treat it as a combat source for data, not a benchmark.
+
 ## Results
 
 `models/ppo.npz` (2,500 games of 50 turns, batch 32, about 4.5 minutes on an M-series laptop) and `models/q.npz` (2,000 games) are the checkpoints these numbers come from, with learning curves in `models/ppo.curve.csv` and `models/q.curve.csv`. Mean final score over 50-turn games, `napoleon sweep --turns 50`, training seeds 10000 and up so none of the games below were trained on:
