@@ -24,6 +24,8 @@ CrossHair was not used: z3 plus bounded exhaustive checks covered the pure code.
 | 5 | `civ6.translate._legal` | The civ6 backend listed `end_turn` as legal even while a blocker stood, so "every legal action is accepted" was false for civ6 (the env refused it cleanly). | **Fixed.** `end_turn` is now legal iff no blocker other than `other` stands, the same rule as the fake game. `other` blockers (pantheon, unknown kinds) have no matching action, so they never hide it. The scripted-backend property now asserts every legal action is accepted. |
 | 6 | `harness.save_harness` | Writes `prompt_evolution/gen-NNN.md` twice (a duplicate line). Harmless, left alone. | Noted only. |
 | 7 | `finetune.window_reward` / `rl.train.play` | `window_reward([])` and `gain_ref=0` divide by zero; `play(max_steps=0)` indexes an empty list. No caller reaches them (`split_windows` never yields an empty window). | Treated as preconditions, tests use non-empty windows and positive `gain_ref`. |
+| 8 | `FakeCivGame._barbarian_phase` | Barbarian targets are taken once per phase. After one barbarian killed or captured a unit and moved onto its tile, the next one, adjacent to that tile, attacked it. The tile now held a barbarian, and a barbarian killed that way scored `KILL_POINTS` for the player. There were 17 such fights in 360 greedy and random games (seeds 0-59, every scenario, 30 turns), all on skirmish. Found by modelling `_attack`, whose precondition is that the sides differ. | **Fixed.** A barbarian only attacks a unit of another side, and `_attack` asserts it. Skirmish means on seeds 0-9 (as reported in #52) are unchanged. Test `test_regression_barbarians_never_fight_each_other`. |
+| 9 | `FakeCivGame._complete` | A settler finished with no free tile took a population point, then kept its progress to retry next turn, and took another point on every retry: pop 4 went 3, 2, 1 with no settler made. Found by the production model, where a settler costs one population once. | **Fixed.** The population is paid when the settler appears. Test `test_regression_settler_without_room_costs_population_once`. |
 
 ## Core contract
 
@@ -50,13 +52,39 @@ CrossHair was not used: z3 plus bounded exhaustive checks covered the pure code.
 | `site_value` in [0, 4] without hills | proof (z3 reals: c + sum(v_i)/6 over v in [0,2]) plus exhaustive over every centre/ring value combination | |
 | `site_value` max is 6 with hills (counterexample 2) | exhaustive | |
 
+## Engine: battle and rules (`tests/test_formal_engine.py`)
+
+Every result is a score from the fake game, so its battle and rules engine gets proofs, not
+only properties. Each transition is written once as a model over `If`/`And`/`Or`/`Not`, then
+run two ways. z3 proves it keeps the invariants for every input its precondition allows. For
+**refinement**, the same function runs on Python values against the real method on a real
+game, with free inputs such as damage injected, and Hypothesis checks they agree field by field.
+
+| Transition | Invariant | Method |
+|---|---|---|
+| `_damage` | at least 1, so every fight costs hp and every war ends; a stronger attacker never deals less and a stronger defender never takes more, for the same draw | proof for every positive increasing `exp` and every rounding to nearest; exhaustive check that the code is that formula on every strength the game passes |
+| unit strengths | 0.505 to 1 times the type's strength at hp 1..100; healthier is never weaker; fortifying never weakens | proof (reals) |
+| `_attack` | for any damage >= 1: survivors keep hp 1..100; death iff hp reaches 0 (or a captured settler); the attacker enters only an emptied tile, so living units never share one; every non-capture fight costs both sides hp; a capture costs nothing; kills grow by the barbarians that died, at most one | proof + refinement (and the strengths passed to `_damage`) |
+| `_attack_city` | city hp stays 1..100; pillage loses one population (never below 1) and halves progress; a surviving attacker keeps hp 1..100 | proof + refinement |
+| `_city_strikes` | each city strikes only its weakest adjacent barbarian (lowest hp, then id), never one two tiles away; a kill iff hp reaches 0 | refinement |
+| healing | hp stays in 1..100 and never drops; units heal only after resting; cities always heal | proof + refinement |
+| city turn (growth, production) | population stays >= 1 and grows by at most one; food and progress end >= 0; a placed item takes exactly its cost; one waiting for room keeps its progress; a settler costs one population, once (counterexample 9) | proof + refinement, with crowded cities so units sometimes have no room |
+| `_Tree.add` | progress stays >= 0; an item completes only at its cost; the excess carries over | proof + refinement |
+| tech and civic trees | items complete in prerequisite order, never twice; `available` is exactly not-done with prerequisites done; the whole tree is reachable | exhaustive over every reachable state of the real trees |
+| founding (player and rival) | cities stay at least `MIN_CITY_DISTANCE` apart | proof over hex coordinates |
+| whole games | at every step of random games on every scenario: units on distinct land tiles with hp and moves in range, no unit in another side's city, cities spaced, food and progress >= 0, trees in order; every fight is between two sides (counterexample 8) | property; greedy and random games on 90 scenario-seed pairs |
+
+The proofs hold for the models. The refinement tests are what tie the models to the code, on
+the inputs Hypothesis tries. `_barbarian_phase`'s movement and the rival's site choice are
+covered by the whole-game properties only.
+
 ## Per-module table
 
 | Module | Invariants | Method | Left unverified |
 |---|---|---|---|
 | `schema` | actions parse from dict/JSON or raise `ValidationError` only; models frozen, extra fields forbidden; Coord hash/eq | property (via env and parse tests), example | JSON-schema export |
 | `env` | see core contract | property | none |
-| `fake/game` | see core contract | property, exhaustive none | combat balance and barbarian behaviour (only contract-level checks) |
+| `fake/game` | see core contract and the engine section | proof + refinement + exhaustive + property | combat balance (how strong things are, as opposed to the invariants) |
 | `hexgrid`, `civ6/coords` | see formal checks | proof + exhaustive | the odd-r assumption about the real game (needs `civ6-check` live) |
 | `sites` | see formal checks | proof + exhaustive | |
 | `agents/greedy`, `random`, `rl` | choose only legal actions; deterministic across hash seeds; shipped ppo/q checkpoints only choose legal actions | property, subprocess test | quality of play |

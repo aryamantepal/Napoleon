@@ -571,6 +571,7 @@ class FakeCivGame:
 
     def _attack(self, att: _Unit, dfn: _Unit) -> list[str]:
         """Unit-on-unit fight. The winner moves in if the defender dies."""
+        assert att.owner != dfn.owner, "units never fight their own side"
         a = UNIT_STRENGTH[att.type] * (0.5 + att.hp / (2 * MAX_HP))
         d: float = UNIT_STRENGTH[dfn.type] + (FORTIFY_BONUS if dfn.fortified else 0)
         d *= 0.5 + dfn.hp / (2 * MAX_HP)
@@ -682,7 +683,9 @@ class FakeCivGame:
                 unit = self._unit_at(goal)
                 if city is not None:
                     events += self._attack_city(b, city)
-                elif unit is not None:
+                elif unit is not None and unit.owner != b.owner:
+                    # Targets were taken at the start of the phase: another barbarian may have
+                    # taken this tile since, and barbarians never fight each other.
                     events += self._attack(b, unit)
                 continue
             occupied = {u.coord for u in self.units.values()}
@@ -781,8 +784,6 @@ class FakeCivGame:
             city.buildings.add(item)
             city.production = None
             return f"{city.name} built {item}"
-        if item == "settler":
-            city.population = max(1, city.population - 1)
         spot = city.coord
         occupied = {u.coord for u in self.units.values()}
         if spot in occupied:
@@ -796,6 +797,8 @@ class FakeCivGame:
                 city.production_progress += PRODUCTION[item][0]
                 return f"{city.name} finished {item} but had no room; it waits"
             spot = free[0]
+        if item == "settler":  # paid when the settler appears, so waiting for room is free
+            city.population = max(1, city.population - 1)
         self._new_unit(item, spot)
         # Like Civ VI, the city asks for new orders after every item.
         city.production = None

@@ -42,8 +42,8 @@ jobs:
           HYPOTHESIS_PROFILE: deep
         run: >-
           pytest -q --hypothesis-seed=0
-          tests/test_properties_*.py tests/test_sprt.py tests/test_gate.py
-          tests/test_match.py tests/test_probes.py
+          tests/test_properties_*.py tests/test_formal*.py tests/test_sprt.py
+          tests/test_gate.py tests/test_match.py tests/test_probes.py
 
   behaviour:
     # Any change to how an agent plays needs a passing SPRT report (docs/sprt.md).
