@@ -27,6 +27,16 @@ class Coord(_Model):
     q: int
     r: int
 
+    # Coords are dict keys and set members all over the game loop; pydantic's generic
+    # __eq__/__hash__ were most of a snapshot's cost. Same semantics, plain tuples.
+    def __eq__(self, other: object) -> bool:
+        if other.__class__ is not Coord:
+            return NotImplemented
+        return self.q == other.q and self.r == other.r  # type: ignore[attr-defined]
+
+    def __hash__(self) -> int:
+        return hash((self.q, self.r))
+
 
 class Yields(_Model):
     food: float = 0.0
