@@ -61,6 +61,15 @@ class Civ6Backend:
     def run(self, coro: Coroutine[Any, Any, T]) -> T:
         return self.loop.run_until_complete(coro)
 
+    def attach(self) -> None:
+        """Use the game already running instead of loading a save with ``reset``."""
+        self._ready = True
+        self._snap = None
+
+    def refresh(self) -> None:
+        """Forget the cached snapshot so the next ``snapshot()`` reads the game again."""
+        self._snap = None
+
     # GameBackend -----------------------------------------------------------------
 
     def reset(self, scenario: str, seed: int) -> None:

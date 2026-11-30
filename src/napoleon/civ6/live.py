@@ -86,6 +86,12 @@ class LiveSource:
         )
         return [int(line.split("|")[1]) for line in lines if line.startswith("READY|")]
 
+    async def run_lua(self, code: str, *, core: bool = False) -> list[str]:
+        """Run Lua and return its printed lines (``core`` picks the GameCore state)."""
+        conn = self._gs.conn
+        script = f'{code}\nprint("{self._lq.SENTINEL}")'
+        return await (conn.execute_read(script) if core else conn.execute_write(script))
+
 
 def connect(
     saves: Mapping[str, str],

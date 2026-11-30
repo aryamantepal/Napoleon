@@ -71,8 +71,27 @@ napoleon run --backend civ6-scripted --agent greedy --turns 15
 
 ## First-session checks
 
-These are assumptions in the code that only the live game can confirm. Each one is a
-quick `run_lua` call or a short run.
+These are assumptions in the code that only the live game can confirm. Load a
+throwaway save, then run them all with one command:
+
+```
+napoleon civ6-check --allow-orders --allow-attack --turns 5
+```
+
+It writes `runs/civ6-check/report.md` and `report.json` (`--out` changes the folder) and
+exits 1 if any check fails. Each check reports pass, fail or skip, a reason and its raw
+evidence. A failing check doesn't stop the others.
+
+- Without flags it only reads the game. `--allow-orders` lets check 2 fortify and skip a
+  unit, `--allow-attack` lets check 4 attack a barbarian, and `--turns N` ends N turns
+  with the greedy agent for check 3. Those change the game, so use a throwaway save.
+- **Pass** means the assumption held. **Fail** means change the code as the reason
+  says, or read the evidence. **Skip** means it couldn't be tried (no barbarian next to
+  a warrior, no foreign units in view, a flag not given): set that up and rerun.
+- Check 3 passes with a list of blocker types that map to `other`. Those are the ones
+  to decide on.
+
+The numbered notes below say what each check does, for fixing a failure by hand.
 
 1. **Coordinates.** `napoleon.civ6.coords` assumes Civ VI's odd-r offset layout. With
    a unit at plot (x, y), compare our `distance` with
