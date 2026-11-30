@@ -488,12 +488,6 @@ def test_civ6_scripted_backend_honours_the_env_contract(rng_seed):
             if EndTurn() in snap.legal_actions and rng.random() < 0.5
             else rng.choice(snap.legal_actions)
         )
-        before = snap
+        assert (EndTurn() in snap.legal_actions) == all(b.kind == "other" for b in snap.blockers)
         snap, result = env.step(action)
-        if action == EndTurn() and any(b.kind != "other" for b in before.blockers):
-            # Finding (docs/invariants.md): civ6 always lists end_turn as legal, even while a
-            # blocker stands, so "every legal action is accepted" holds except for that case,
-            # where the env refuses cleanly and the game is unchanged.
-            assert not result.ok and snap == before
-        else:
-            assert result.ok, (action, result.error)
+        assert result.ok, (action, result.error)
