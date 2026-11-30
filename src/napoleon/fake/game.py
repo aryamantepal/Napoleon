@@ -173,6 +173,7 @@ class FakeCivGame:
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario {scenario!r}; choose from {SCENARIOS}")
         self.scenario = scenario
+        self._snapshot: Snapshot | None = None
         self.rng = random.Random(f"{scenario}:{seed}")
         self.turn = 1
         self.gold = 10.0 if scenario == "default" else 0.0
@@ -184,21 +185,25 @@ class FakeCivGame:
         self.cities: dict[int, _City] = {}
         self._next_id = 1
         self.terrain = self._generate_map()
+        self._rings: dict[tuple[int, int, int], tuple[Coord, ...]] = {}
+        self._tiles: dict[tuple[int, int, int | None, bool], Tile] = {}
         self.revealed: set[Coord] = set()
         self._place_start()
         self._update_sight()
         self._initialized = True
 
     def snapshot(self) -> Snapshot:
+        """The current state. Cached until ``apply`` or ``reset``: a snapshot is immutable."""
         self._require()
+        if self._snapshot is None:
+            self._snapshot = self._build_snapshot()
+        return self._snapshot
+
+    def _build_snapshot(self) -> Snapshot:
         visible = self._visible()
+        owners = self._owners()
         tiles = tuple(
-            Tile(
-                coord=c,
-                terrain=self.terrain[c],
-                owner=self._owner(c),
-                visible=c in visible,
-            )
+            self._tile(c, owners.get(c), c in visible)
             for c in sorted(self.revealed, key=lambda c: (c.q, c.r))
         )
         cities = tuple(self._city_view(c) for c in self.cities.values() if c.owner == self.PLAYER)
@@ -252,6 +257,7 @@ class FakeCivGame:
 
     def apply(self, action: Action) -> StepResult:
         self._require()
+        self._snapshot = None
         if isinstance(action, MoveUnit):
             return self._move(action)
         if isinstance(action, UnitCommand):
@@ -344,18 +350,38 @@ class FakeCivGame:
 
     # Views -----------------------------------------------------------------------------
 
-    def _owner(self, c: Coord) -> int | None:
+    def _owners(self) -> dict[Coord, int]:
+        """Tile -> owner for every tile next to a city; the first city founded wins a tie."""
+        owners: dict[Coord, int] = {}
         for city in self.cities.values():
-            if distance(c, city.coord) <= 1:
-                return city.owner
-        return None
+            for c in self._ring(city.coord, 1):
+                owners.setdefault(c, city.owner)
+        return owners
+
+    def _tile(self, c: Coord, owner: int | None, visible: bool) -> Tile:
+        """Tiles are immutable and terrain never changes after setup, so reuse them."""
+        key = (c.q, c.r, owner, visible)
+        hit = self._tiles.get(key)
+        if hit is None:
+            hit = self._tiles[key] = Tile(
+                coord=c, terrain=self.terrain[c], owner=owner, visible=visible
+            )
+        return hit
+
+    def _ring(self, center: Coord, radius: int) -> tuple[Coord, ...]:
+        """On-map tiles within ``radius`` of ``center``, cached: the map's shape never changes."""
+        key = (center.q, center.r, radius)
+        hit = self._rings.get(key)
+        if hit is None:
+            hit = self._rings[key] = tuple(c for c in within(center, radius) if c in self.terrain)
+        return hit
 
     def _visible(self) -> set[Coord]:
         eyes = [u.coord for u in self.units.values() if u.owner == self.PLAYER]
         eyes += [c.coord for c in self.cities.values() if c.owner == self.PLAYER]
         seen: set[Coord] = set()
         for e in eyes:
-            seen.update(c for c in within(e, SIGHT) if c in self.terrain)
+            seen.update(self._ring(e, SIGHT))
         return seen
 
     def _update_sight(self) -> None:

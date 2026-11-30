@@ -41,7 +41,7 @@ class GreedyAgent:
         for u in mine:
             if u.type != "warrior" or u.hp < 50:
                 continue
-            moves = [a for a in legal if isinstance(a, MoveUnit) and a.unit_id == u.id]
+            moves = [a for a in snap.legal_actions if isinstance(a, MoveUnit) and a.unit_id == u.id]
             for a in moves:
                 if a.to in enemies:
                     return Decision(a, f"warrior {u.id} attacks an adjacent enemy")
@@ -61,7 +61,7 @@ class GreedyAgent:
             if u.type == "settler" and u.moves_left > 0:
                 moves = [
                     a
-                    for a in legal
+                    for a in snap.legal_actions
                     if isinstance(a, MoveUnit) and a.unit_id == u.id and a.to not in enemies
                 ]
                 if not moves:
@@ -147,4 +147,6 @@ class GreedyAgent:
             action = SetProduction(city_id=city_id, item=item)
             if action in legal:
                 return action
-        return next(a for a in legal if isinstance(a, SetProduction) and a.city_id == city_id)
+        return next(
+            a for a in snap.legal_actions if isinstance(a, SetProduction) and a.city_id == city_id
+        )
