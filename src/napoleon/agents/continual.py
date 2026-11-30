@@ -22,9 +22,10 @@ from napoleon.agents.react import ToolCall, parse_step
 from napoleon.agents.tools import TOOL_DOCS, SnapshotTools, ToolError
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, clean_reply, extract_json, make_client
+from napoleon.recording import Run
 from napoleon.refiner import Refiner, RollbackPolicy, Schedule, StepLog, clip, window_stats
 from napoleon.refiner import summarize as summarize_refinement
-from napoleon.schema import Action, Snapshot
+from napoleon.schema import Action, Snapshot, StepResult
 from napoleon.skills import SkillError, SkillRun, bind_args, verify_skill
 from napoleon.stance import stance_text
 from napoleon.usage import Usage
@@ -188,12 +189,12 @@ class ContinualAgent:
             self.dir = path.parent / f"{path.stem}.harness"
             self._persist("start")
 
-    def end_game(self, run) -> Usage:
+    def end_game(self, run: Run) -> Usage:
         if self.dir is not None:
             hx.save_harness(self.h, self.dir)
         return Usage()
 
-    def observe_result(self, decision: Decision, result, snapshot: Snapshot) -> None:
+    def observe_result(self, decision: Decision, result: StepResult, snapshot: Snapshot) -> None:
         """The game's verdict on the last action, for the refiner and skill statistics."""
         if self.trajectory:
             last = self.trajectory[-1]
@@ -331,7 +332,14 @@ class ContinualAgent:
 
     # Tools --------------------------------------------------------------------------
 
-    def _tool(self, call: ToolCall, snap, snaptools, allowed, exhausted) -> tuple[str, _Out | None]:
+    def _tool(
+        self,
+        call: ToolCall,
+        snap: Snapshot,
+        snaptools: SnapshotTools,
+        allowed: frozenset[str] | set[str],
+        exhausted: bool,
+    ) -> tuple[str, _Out | None]:
         """Run one tool call. Returns (observation text, a finished decision or note or None)."""
         name, args = call.tool, call.args if isinstance(call.args, dict) else {}
         if name not in allowed:

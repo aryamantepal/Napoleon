@@ -80,7 +80,8 @@ class Harness(_Model):
     subagents: list[SubAgent] = []
     next_id: int = 1
 
-    def copy(self) -> Harness:
+    # Shadows pydantic's deprecated BaseModel.copy on purpose: callers want a deep copy.
+    def copy(self) -> Harness:  # type: ignore[override]
         return self.model_copy(deep=True)
 
     def new_id(self) -> int:

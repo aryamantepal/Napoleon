@@ -1,5 +1,7 @@
 """Agents. The sanity agents prove the pipeline end to end; the LLM agents are the experiment."""
 
+from collections.abc import Callable
+
 from napoleon.agents.base import Agent, Decision
 from napoleon.agents.continual import ContinualAgent
 from napoleon.agents.direct import DirectAgent
@@ -10,7 +12,7 @@ from napoleon.agents.reflexion import ReflexionAgent
 from napoleon.agents.rl import RLAgent
 from napoleon.agents.voyager import VoyagerAgent
 
-AGENTS: dict[str, type] = {
+AGENTS: dict[str, Callable[..., Agent]] = {
     "random": RandomAgent,
     "greedy": GreedyAgent,
     "direct": DirectAgent,

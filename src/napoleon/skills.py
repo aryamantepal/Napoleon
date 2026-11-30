@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
@@ -39,10 +39,14 @@ from napoleon.schema import (
     SetProduction,
     SetResearch,
     Snapshot,
+    Unit,
     UnitCommand,
 )
 
-ACTION_CLASSES: dict[str, type] = {
+if TYPE_CHECKING:
+    from napoleon.agents.base import Agent, Decision
+
+ACTION_CLASSES: dict[str, type[BaseModel]] = {
     cls.model_fields["type"].default: cls
     for cls in (MoveUnit, UnitCommand, SetProduction, SetResearch, SetCivic, EndTurn)
 }
@@ -243,14 +247,14 @@ def _subset(pattern: Any, actual: Any) -> bool:
         return isinstance(actual, dict) and all(
             k in actual and _subset(v, actual[k]) for k, v in pattern.items()
         )
-    return pattern == actual
+    return bool(pattern == actual)
 
 
-def _mine(snap: Snapshot):
+def _mine(snap: Snapshot) -> list[Unit]:
     return [u for u in snap.units if u.owner == snap.player.id]
 
 
-def _foreign(snap: Snapshot):
+def _foreign(snap: Snapshot) -> list[Unit]:
     return [u for u in snap.units if u.owner != snap.player.id]
 
 
@@ -259,13 +263,13 @@ def holds(cond: dict, snap: Snapshot) -> bool:
     if key == "has_unit":
         return any(u.type == arg for u in _mine(snap))
     if key == "cities_below":
-        return len(snap.cities) < arg
+        return bool(len(snap.cities) < arg)
     if key == "cities_at_least":
-        return len(snap.cities) >= arg
+        return bool(len(snap.cities) >= arg)
     if key == "turn_at_least":
-        return snap.turn >= arg
+        return bool(snap.turn >= arg)
     if key == "turn_below":
-        return snap.turn < arg
+        return bool(snap.turn < arg)
     if key == "enemy_within":
         return any(
             distance(e.coord, c.coord) <= arg for e in _foreign(snap) for c in snap.cities
@@ -360,7 +364,7 @@ class SkillRun:
             if _subset(pattern, a.model_dump(mode="json")) and _action_key(a) not in self.executed
         ]
         if rule.unit_type is not None:
-            types = {u.id: u.type for u in _mine(snap)}
+            types: dict[int | None, str] = {u.id: u.type for u in _mine(snap)}
             cands = [a for a in cands if types.get(getattr(a, "unit_id", None)) == rule.unit_type]
         if rule.blocked_only:
             blocked = {(b.kind, b.ref_id) for b in snap.blockers if b.ref_id is not None}
@@ -498,7 +502,7 @@ class _SkillThenGreedy:
     def reset(self, seed: int) -> None:
         pass
 
-    def act(self, snap: Snapshot):
+    def act(self, snap: Snapshot) -> Decision:
         from napoleon.agents.base import Decision
 
         for _ in range(2):
@@ -512,7 +516,7 @@ class _SkillThenGreedy:
         return self.greedy.act(snap)
 
 
-def _rollout(agent, scenario: str, turns: int, seed: int) -> tuple[int, int]:
+def _rollout(agent: Agent, scenario: str, turns: int, seed: int) -> tuple[int, int]:
     """Final score and rejected-step count of one fake-game rollout."""
     from napoleon.env import CivEnv
     from napoleon.fake import FakeCivGame
@@ -556,7 +560,9 @@ def verify_skill(
         bound = bind_args(skill, args)
     except SkillError as exc:
         return Verification(False, str(exc))
-    fired, scores, baselines = 0, {}, {}
+    fired = 0
+    scores: dict[str, int] = {}
+    baselines: dict[str, int] = {}
     for scenario in scenarios:
         agent = _SkillThenGreedy(skill, bound)
         try:

@@ -18,14 +18,19 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict
 
 from napoleon.agents.prompting import action_json
 from napoleon.hexgrid import distance
 from napoleon.schema import Action, Snapshot
+
+if TYPE_CHECKING:
+    from napoleon.recording import StepRecord
 
 DEMO_SEEDS = tuple(range(1000, 1006))
 DEMO_SCENARIOS = ("default", "bad_opening")
@@ -45,7 +50,11 @@ class Demo(BaseModel):
 
 
 def greedy_demos(
-    seeds=DEMO_SEEDS, scenarios=DEMO_SCENARIOS, turns: int = 40, *, keep_end_turn: int = 1
+    seeds: Sequence[int] = DEMO_SEEDS,
+    scenarios: Sequence[str] = DEMO_SCENARIOS,
+    turns: int = 40,
+    *,
+    keep_end_turn: int = 1,
 ) -> list[Demo]:
     """Roll the greedy agent out on the fake game and keep every step it took.
 
@@ -62,22 +71,24 @@ def greedy_demos(
             snap, ends = env.reset(scenario, seed), 0
             while not snap.done:
                 d = agent.act(snap)
-                if d.action.type != "end_turn" or ends < keep_end_turn:
+                action = d.action
+                assert not isinstance(action, dict | str)  # the greedy agent plays typed actions
+                if action.type != "end_turn" or ends < keep_end_turn:
                     out.append(
                         Demo(
                             scenario=scenario,
                             seed=seed,
                             snapshot=snap,
-                            action=d.action,
+                            action=action,
                             reasoning=d.reasoning,
                         )
                     )
-                ends += d.action.type == "end_turn"
-                snap, _ = env.step(d.action)
+                ends += action.type == "end_turn"
+                snap, _ = env.step(action)
     return out
 
 
-def replay_steps(path: str | Path):
+def replay_steps(path: str | Path) -> Iterator[tuple[Snapshot, StepRecord]]:
     """Yield ``(snapshot, step)`` for every step of a finished fake-game run file.
 
     Run files store a full snapshot only at the start of each turn, so the game is replayed
@@ -249,7 +260,7 @@ class FewShot:
         picked = self.pick(snap)[::-1]
         out: list[dict[str, str]] = []
         for i, d in enumerate(picked, 1):
-            reply = {"action": d.action.model_dump(mode="json")}
+            reply: dict[str, Any] = {"action": d.action.model_dump(mode="json")}
             if self.cot and d.reasoning:
                 reply = {key: d.reasoning, **reply}
             out.append(

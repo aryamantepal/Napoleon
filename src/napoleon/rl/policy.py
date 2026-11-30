@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -41,43 +42,48 @@ class Policy:
     def logits(self, phi: np.ndarray) -> np.ndarray:
         return self._forward(phi)[0]
 
-    def _forward(self, phi: np.ndarray):
+    def _forward(self, phi: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
         p = self.params
         if not self.hidden:
             return phi @ p["w"], None
         h = np.tanh(phi @ p["W1"] + p["b1"])
         return h @ p["w2"], h
 
-    def backward_logits(self, phi: np.ndarray, h, dz: np.ndarray) -> dict[str, np.ndarray]:
+    def backward_logits(
+        self, phi: np.ndarray, h: np.ndarray | None, dz: np.ndarray
+    ) -> dict[str, np.ndarray]:
         p = self.params
         if not self.hidden:
             return {"w": phi.T @ dz}
+        assert h is not None  # _forward returns the hidden layer whenever there is one
         dpre = (dz[:, None] * p["w2"][None, :]) * (1 - h * h)
         return {"W1": phi.T @ dpre, "b1": dpre.sum(0), "w2": h.T @ dz}
 
     def value(self, s: np.ndarray) -> np.ndarray:
         return self._value_forward(s)[0]
 
-    def _value_forward(self, s: np.ndarray):
+    def _value_forward(self, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         p = self.params
         h = np.tanh(s @ p["V1"] + p["c1"])
         return h @ p["v2"], h
 
-    def backward_value(self, s: np.ndarray, h, dv: np.ndarray) -> dict[str, np.ndarray]:
+    def backward_value(self, s: np.ndarray, h: np.ndarray, dv: np.ndarray) -> dict[str, np.ndarray]:
         p = self.params
         dpre = (dv[:, None] * p["v2"][None, :]) * (1 - h * h)
         return {"V1": s.T @ dpre, "c1": dpre.sum(0), "v2": h.T @ dv}
 
     # Checkpoints ---------------------------------------------------------------------
 
-    def save(self, path: str | Path, meta: dict) -> None:
+    def save(self, path: str | Path, meta: dict[str, Any]) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         meta = {**meta, "hidden": self.hidden, "value_hidden": self.value_hidden}
         meta |= {"feature_version": F.VERSION, "feature_dim": F.DIM}
-        np.savez(path, meta=np.array(json.dumps(meta)), **self.params)
+        # Typed as Any because numpy's stub for savez lets mypy match **kwargs to ``allow_pickle``.
+        arrays: dict[str, Any] = {"meta": np.array(json.dumps(meta)), **self.params}
+        np.savez(path, **arrays)
 
     @classmethod
-    def load(cls, path: str | Path) -> tuple[Policy, dict]:
+    def load(cls, path: str | Path) -> tuple[Policy, dict[str, Any]]:
         with np.load(path, allow_pickle=False) as data:
             meta = json.loads(str(data["meta"]))
             if meta.get("feature_version") != F.VERSION or meta.get("feature_dim") != F.DIM:
@@ -103,7 +109,9 @@ class Adam:
             params[k] -= self.lr * mh / (np.sqrt(vh) + 1e-8)
 
 
-def segment_softmax(z: np.ndarray, starts: np.ndarray, seg: np.ndarray):
+def segment_softmax(
+    z: np.ndarray, starts: np.ndarray, seg: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Per-step log-probabilities and probabilities over flattened logits."""
     zs = z - np.maximum.reduceat(z, starts)[seg]
     e = np.exp(zs)

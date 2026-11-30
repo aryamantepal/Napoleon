@@ -169,9 +169,13 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
 
     tech = raw.tech
     for t in tech.available_techs:
-        look.techs[short(t.tech_type)] = t.tech_type
+        name = short(t.tech_type)
+        assert name is not None  # a "NONE" tech would already crash on `sorted(look.techs)`
+        look.techs[name] = t.tech_type
     for c in tech.available_civics:
-        look.civics[short(c.civic_type)] = c.civic_type
+        name = short(c.civic_type)
+        assert name is not None  # likewise for civics
+        look.civics[name] = c.civic_type
     tech_state = _research(tech.current_research, tech.available_techs, "tech_type")
     civic_state = _research(tech.current_civic, tech.available_civics, "civic_type")
 

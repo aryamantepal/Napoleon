@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = ["pydantic>=2.6"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "hypothesis>=6.100", "z3-solver>=4.12"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10", "hypothesis>=6.100", "z3-solver>=4.12"]
 # The rl agent and `napoleon train`: numpy only, no torch.
 rl = ["numpy>=1.26"]
 # LoRA fine-tuning and local serving of a small student model. Apple silicon only.
@@ -34,6 +34,27 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src/napoleon"]
+plugins = ["pydantic.mypy"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_calls = true
+warn_return_any = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+strict_equality = true
+no_implicit_reexport = true
+
+# Optional, Apple-silicon or game-only dependencies: skip them so results do not depend on
+# whether they are installed.
+[[tool.mypy.overrides]]
+module = ["mlx", "mlx.*", "mlx_lm", "mlx_lm.*", "civ_mcp", "civ_mcp.*"]
+follow_imports = "skip"
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

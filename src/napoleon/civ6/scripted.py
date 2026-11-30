@@ -112,7 +112,7 @@ class ScriptedSource:
         return list(self.cities.values()), []
 
     async def get_tech_civics(self) -> NS:
-        def opts(rows, field):
+        def opts(rows: list[tuple[str, str, int]], field: str) -> list[NS]:
             return [
                 NS(
                     name=n,
@@ -252,12 +252,14 @@ class ScriptedSource:
     async def fortify_unit(self, unit_index: int) -> str:
         self.calls.append(("fortify_unit", unit_index))
         u = self._by_index(unit_index)
+        assert u is not None  # an unknown index has always crashed here
         self.orders.add(u.unit_id)
         return "FORTIFIED"
 
     async def skip_unit(self, unit_index: int) -> str:
         self.calls.append(("skip_unit", unit_index))
         u = self._by_index(unit_index)
+        assert u is not None  # an unknown index has always crashed here
         self.orders.add(u.unit_id)
         return "SKIPPED"
 
@@ -301,5 +303,5 @@ class ScriptedSource:
         return -1
 
     @staticmethod
-    def _name(type_name: str | None, rows) -> str | None:
+    def _name(type_name: str | None, rows: list[tuple[str, str, int]]) -> str | None:
         return next((n for n, t, _ in rows if t == type_name), None)
