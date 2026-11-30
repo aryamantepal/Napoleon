@@ -153,3 +153,42 @@ def test_runs_record_through_the_civ6_backend(tmp_path):
     run = load_run(tmp_path / "c.jsonl")
     assert run.footer is not None and run.footer.reason == "done"
     assert m.turns_played >= 10
+
+
+def _connect_scripted(monkeypatch):
+    """Stand in for the live connection: a scripted game that has every default save."""
+    import napoleon.civ6.live as live
+    from napoleon.civ6 import DEFAULT_SAVES
+
+    seen = {}
+
+    def connect(saves, port=4318, max_turns=None):
+        source = ScriptedSource()
+        source.saves = {name: "default" for name in DEFAULT_SAVES.values()} | {
+            "0A_GROUND_CONTROL": "default"
+        }
+        seen["saves"], seen["source"] = dict(saves), source
+        return Civ6Backend(source, saves, max_turns=max_turns)
+
+    monkeypatch.setattr(live, "connect", connect)
+    return seen
+
+
+def test_civ6_runs_ground_control_from_the_default_save_table(monkeypatch, tmp_path):
+    """#56: `--scenario ground_control` loads napoleon_ground_control (CivBench's Ground Control
+    save under Napoleon's name) with no --save, and --save still overrides any entry."""
+    from napoleon.cli import main
+
+    seen = _connect_scripted(monkeypatch)
+    out = tmp_path / "gc.jsonl"
+    args = ["run", "--backend", "civ6", "--scenario", "ground_control", "--agent", "greedy"]
+    assert main([*args, "--turns", "2", "--out", str(out)]) == 0
+    assert seen["saves"]["ground_control"] == "napoleon_ground_control"
+    assert ("load_game_save", "napoleon_ground_control") in seen["source"].calls
+    assert (
+        main(
+            [*args, "--turns", "2", "--out", str(out), "--save", "ground_control=0A_GROUND_CONTROL"]
+        )
+        == 0
+    )
+    assert ("load_game_save", "0A_GROUND_CONTROL") in seen["source"].calls

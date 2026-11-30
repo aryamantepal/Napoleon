@@ -52,8 +52,10 @@ the game (Quick speed, Small map, Prince) and save on turn 1 with the settler un
 | `default` | `napoleon_default` | Normal start |
 | `bad_opening` | `napoleon_bad_desert` | Settler on desert or tundra, no fresh water nearby |
 | `bad_neighbor` | `napoleon_bad_neighbor` | An aggressive AI one or two cities away |
+| `ground_control` | `napoleon_ground_control` | CivBench's Ground Control start, see below |
 
-The seed is recorded with each run but does not change a save. For seed variety, keep
+These names are the defaults (`napoleon.civ6.DEFAULT_SAVES`), so `--save` is only needed to
+load something else. The seed is recorded with each run but does not change a save. For seed variety, keep
 several saves per scenario (`napoleon_default_2`, and so on).
 
 ## Running
@@ -68,6 +70,54 @@ To dry-run the same code path without the game:
 ```
 napoleon run --backend civ6-scripted --agent greedy --turns 15
 ```
+
+## Comparable runs: CivBench's Ground Control
+
+For results that line up with [CivBench's leaderboard](https://civ6-mcp.lwilko.com), use its
+Ground Control scenario (Wilkinson, [arXiv:2609.02459](https://arxiv.org/abs/2609.02459)).
+Napoleon's first live sessions, after the checks below pass on a throwaway save, should be on
+this start.
+
+1. From a civ6-mcp checkout at the pinned commit (`dd20190`), copy its saves into the game's
+   save folder: `uv run python scripts/install_saves.py`. This installs
+   `evals/saves/0A_GROUND_CONTROL.Civ6Save`, among others.
+2. In that folder, copy `0A_GROUND_CONTROL.Civ6Save` to `napoleon_ground_control.Civ6Save`. The
+   files are identical, so the map is CivBench's. Alternatively skip the copy and pass
+   `--save ground_control=0A_GROUND_CONTROL`. The save folder is
+   `~/Library/Application Support/Sid Meier's Civilization VI/Saves/Single/` on macOS and
+   `%USERPROFILE%\Documents\My Games\Sid Meier's Civilization VI\Saves\Single\` on Windows.
+3. Play CivBench's turn budget:
+
+   ```
+   napoleon run --backend civ6 --scenario ground_control --turns 330 --agent direct --turn-log
+   ```
+
+The settings come from civ6-mcp's `evals/scenarios.py`:
+
+| Setting | Value |
+|---|---|
+| Civilization | Babylon (Hammurabi) |
+| Map | Pangaea, Standard |
+| Difficulty | Prince |
+| Speed and length | Quick, 330 turns, Ancient era start |
+| Opponents | Korea (Seondeok), Scotland (Robert the Bruce), Australia (John Curtin), Japan (Hojo Tokimune), Rome (Trajan), Mapuche (Lautaro), Netherlands (Wilhelmina) |
+| Victory | all types enabled |
+| Rules | Gathering Storm, barbarians on, default city-states, no game modes |
+
+What is comparable: the map, civilization, opponents, difficulty and turn budget are the same.
+So are the final score, the victory type and turn, and whether a game reaches an ending. What
+is not:
+
+- **Perception.** CivBench agents pull state through civ6-mcp's tools, and its scenario
+  measures whether they check the race they think they are winning (the sensorium effect).
+  Napoleon pushes the whole snapshot every step, so that blind spot is designed out.
+- **Briefing.** CivBench also hands its agents a written objective for the scenario, and
+  Napoleon's prompts do not.
+- **Actions.** Napoleon's agents have six typed actions, so districts, great people and
+  diplomacy are out of reach. `other` blockers are cleared by civ6-mcp's `end_turn` or refused
+  (see check 3 below). Expect lower scores than tool-rich agents over 330 turns, and compare
+  architectures with each other first.
+- **Cost.** Napoleon counts steps, model calls, tokens and cost per step, not tool calls.
 
 ## First-session checks
 

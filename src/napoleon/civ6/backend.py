@@ -24,6 +24,17 @@ from napoleon.schema import (
 
 T = TypeVar("T")
 
+# The starting saves ``--backend civ6`` loads by scenario unless ``--save`` says otherwise
+# (docs/civ6-live-setup.md). ``ground_control`` is CivBench's Ground Control start, a copy of
+# civ6-mcp's evals/saves/0A_GROUND_CONTROL.Civ6Save, so results line up with its leaderboard.
+DEFAULT_SAVES: dict[str, str] = {
+    "default": "napoleon_default",
+    "bad_opening": "napoleon_bad_desert",
+    "bad_neighbor": "napoleon_bad_neighbor",
+    "ground_control": "napoleon_ground_control",
+}
+GROUND_CONTROL_TURNS = 330  # CivBench's turn budget at Quick speed
+
 CITY_SIGHT = 3
 UNIT_SIGHT = 2
 MAX_EVENT_CHARS = 2000
