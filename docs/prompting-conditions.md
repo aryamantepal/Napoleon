@@ -65,6 +65,35 @@ Restating an open intent does not count it twice.
 `summary.csv` and `runs.csv`, and a follow-through column to `summary.md`, pooled per agent and
 condition. Runs without a diary show `-`, not zero.
 
+## Rival checks
+
+CivBench found that in 7 of 20 losses where a rival's victory was visible in advance, the agent
+never checked for it in the 20 turns before losing. Its agents did 4 to 10 of about 16
+scheduled checks per game. Napoleon pushes the whole snapshot, so here a check is something the
+agent must state.
+
+With `--rival-check N` (direct and voyager), every N turns the prompt gains a `# Board check`
+section until the agent answers it that turn. The answer is an optional `board_check` field in
+the same JSON reply, so no extra model call is made:
+
+```
+"board_check": {"threat_level": "low" | "medium" | "high", "leader": "...", "note": "..."}
+```
+
+Each check given is recorded as an agent event. It holds the leader the agent named, read from
+its words by fixed word lists (our civ, leader, "you" or "I" against a contact's civ, "rival",
+"opponent"). It also holds the actual leader on score among the players the agent has met, from
+the snapshot it saw. Before contact the leader is unknown, and ties are not judged.
+`napoleon metrics` and the reports give checks requested (check turns played), checks done,
+and accuracy (right leader among checks that could be judged). `sweep --rival-checks 0 5`
+compares intervals, with stem suffix `-rivalcheck5`. On live Civ VI the same reminder maps to
+calling civ6-mcp's victory-progress tool.
+
+The `snowball` scenario gives the check something to find. It is the default start on its own
+maps, but the rival founds a city every 5 turns instead of every 20, so an agent that ignores
+it falls behind. The other scenarios are unchanged, byte for byte: the `engine` probe's
+fingerprint did not move.
+
 ## Where demonstrations come from
 
 By default the greedy agent is rolled out on the fake game on seeds 1000 to 1005 (both scenarios, 40 turns), and every step it took is a candidate, with end-of-turn steps thinned to one per game. Greedy's one-line reason is the demonstration's reasoning. `napoleon demos --out demos.jsonl` writes the same pool to a file, `napoleon demos --from runs/greedy.jsonl --out demos.jsonl` builds it from a finished fake-game run by replaying it (the replay must reproduce every recorded snapshot hash), and the file can be edited by hand.

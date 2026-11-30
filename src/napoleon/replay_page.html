@@ -297,6 +297,11 @@ function agentEvent(ev) {
       `strategy ${ev.prompt_chars} chars` + (bad.length ? `; failed passes: ${bad.join(", ")}` : "");
   }
   if (ev.type === "harness_rollback") return `Harness rolled back (${ev.reason}); now generation ${ev.generation}`;
+  if (ev.type === "board_check") {
+    const c = ev.check || {};
+    const verdict = ev.actual === "unknown" || ev.actual === "tie" ? "" : (ev.named === ev.actual ? " (right)" : " (wrong)");
+    return `Board check, turn ${ev.turn}: threat ${c.threat_level}, leader "${c.leader}"${verdict}` + (c.note ? ` · ${c.note}` : "");
+  }
   if (ev.type === "diary") {
     if (!ev.entry) return `Diary for turn ${ev.turn} not written: ${ev.error}`;
     const e = ev.entry;

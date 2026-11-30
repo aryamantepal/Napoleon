@@ -43,6 +43,8 @@ from napoleon.fake.game import (  # noqa: E402
     MAX_HP,
     MIN_CITY_DISTANCE,
     PRODUCTION,
+    RIVAL_EXPANDS_EVERY,
+    RIVAL_EXPANSION,
     TECHS,
     UNIT_MOVES,
     UNIT_STRENGTH,
@@ -636,6 +638,53 @@ def test_city_spacing_is_kept_by_founding_proof():
     every = itertools.combinations([*cities, new], 2)
     after = [d2(a, b) >= 2 * MIN_CITY_DISTANCE for a, b in every]
     _prove(z3.And(*after), *spaced, *can_found)
+
+
+@given(
+    scenario=st.sampled_from(["default", "snowball"]),
+    seed=st.integers(0, 300),
+    turn=st.integers(1, 60),
+    met=st.booleans(),
+)
+def test_rival_expansion_refines_the_rule(scenario, seed, turn, met):
+    """REFINEMENT of ``_rival_phase``: the rival founds a city exactly on its schedule turns
+    (every 5 on snowball, every 20 otherwise) when a site within 4 of its capital passes
+    ``_can_found`` and is free; the new city keeps every city spaced; its score grows by 5;
+    and the player hears of it only after contact."""
+    g = FakeCivGame(radius=7, max_turns=80)
+    g.reset(scenario, seed)
+    g.turn, g.met_rival = turn, met
+    home = next(c for c in g.cities.values() if c.owner == FakeCivGame.RIVAL and c.is_capital)
+    every = RIVAL_EXPANSION.get(scenario, RIVAL_EXPANDS_EVERY)
+    sites = [c for c in g._ring(home.coord, 4) if g._can_found(c) and g._unit_at(c) is None]
+    before = set(g.cities)
+    score = g.rival_score
+    events = g._rival_phase()
+    founded = [g.cities[i] for i in set(g.cities) - before]
+    expected = turn % every == 0 and bool(sites)
+    assert len(founded) == (1 if expected else 0)
+    assert g.rival_score == score + (5 if expected else 0)
+    assert (events == ["Carthage founded a new city"]) == (expected and met)
+    for city in founded:
+        assert city.owner == FakeCivGame.RIVAL and distance(city.coord, home.coord) <= 4
+    for a, b in itertools.combinations(g.cities.values(), 2):
+        assert distance(a.coord, b.coord) >= MIN_CITY_DISTANCE
+
+
+def test_snowball_is_the_default_start_with_a_faster_rival():
+    """snowball starts like default (settler, warrior, 10 gold) on its own maps, and over 30
+    greedy turns its rival founds several cities where default's founds at most one."""
+    rivals = {}
+    for scenario in ("default", "snowball"):
+        env = CivEnv(FakeCivGame(max_turns=30))
+        snap = env.reset(scenario, 3)
+        assert snap.player.gold == 10.0 and {u.type for u in snap.units} == {"settler", "warrior"}
+        agent = GreedyAgent()
+        agent.reset(3)
+        while not snap.done:
+            snap, _ = env.step(agent.act(snap).action)
+        rivals[scenario] = sum(c.owner == FakeCivGame.RIVAL for c in env.backend.cities.values())
+    assert rivals["default"] <= 2 < rivals["snowball"]
 
 
 # Whole games ---------------------------------------------------------------------------------

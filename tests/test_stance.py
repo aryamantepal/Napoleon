@@ -117,7 +117,8 @@ def test_sweep_splits_by_stance_and_old_runs_read_as_none(tmp_path):
     ]
     summary, out = write_report(tmp_path)
     assert "stance" in (out / "runs.csv").read_text().splitlines()[0]
-    assert "| direct | 0 | yes | aggressive | no | default |" in (out / "summary.md").read_text()
+    md = (out / "summary.md").read_text()
+    assert "| direct | 0 | yes | aggressive | no | 0 | default |" in md
 
 
 def test_cli_run_and_sweep_take_stance(tmp_path, capsys):
