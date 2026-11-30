@@ -78,6 +78,7 @@ PROBES: tuple[Probe, ...] = (
     Probe("direct+no_cot", "direct", ("--no-cot",)),
     Probe("direct+shots", "direct", ("--shots", "3")),
     Probe("direct+stance", "direct", ("--stance", "aggressive")),
+    Probe("direct+turn_log+diary", "direct", ("--turn-log", "--diary")),
     Probe("react", "react"),
     Probe("reflexion", "reflexion"),
     Probe("voyager", "voyager"),

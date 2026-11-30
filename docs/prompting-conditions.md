@@ -14,6 +14,36 @@ The condition (`shots`, `cot`, `demos`, `demo_pool`) is stored in the run header
 
 `direct`, `react` and `voyager` append a `# Stance` section to the system prompt; `reflexion` passes the option to its base agent. `continual` instead starts its editable strategy prompt from the default text plus the stance, so the refiner may later rewrite it. The stance is stored in the run header's `config` (runs without one read as `none`). `napoleon sweep --stances none aggressive` runs both for LLM agents, writing `<scenario>-seed<N>-stance-aggressive.jsonl` for the non-default cells, and `sweep` and `report` split results by it, with a `stance` column in `runs.csv`, `summary.csv` and `summary.md`.
 
+## A per-turn diary
+
+`--diary` (direct and voyager) gives a stateless agent an external memory, after CivBench
+(Wilkinson, [arXiv:2609.02459](https://arxiv.org/abs/2609.02459)). There, without a per-turn
+on-disk diary only 21% of games reached an ending. After each turn ends, the agent's next
+decision first asks the model for one entry about that turn, with CivBench's five fields:
+
+- **tactical**: what happened this turn and why
+- **strategic**: how the game stands and the longer-term plan
+- **tooling**: what it learned about the actions and how the game answers them
+- **planning**: its next concrete moves
+- **hypothesis**: a guess about the game it will test
+
+An entry may also list up to three typed `intents`: an action type, a target (a unit or city
+id, a tile, or a tech, civic or item name) and the turn it commits to. `napoleon report` checks
+them against what the agent then did.
+
+The last K entries (`--diary-window K`, default 5) go into every later prompt under `# Diary`.
+Each field is cut to 300 characters, so the section stays small. The entry costs one model call
+per turn, counted on the step that made it. Entries are recorded as agent events in the run
+file, so `napoleon replay` shows them. A reply with no usable entry is recorded as an error and
+skipped, and the turn still plays. The last turn of a game gets no entry, because nothing would
+read it.
+
+The condition is stored in the run header (`diary`, `diary_window`). `napoleon sweep
+--diaries off on` runs both, writing `<scenario>-seed<N>-diary.jsonl` for the diary cells, and
+`sweep` and `report` split results by it with a `diary` column. It sits next to `--turn-log`:
+the turn log shows the moves of the current turn, and the diary carries what the agent made of
+earlier turns.
+
 ## Where demonstrations come from
 
 By default the greedy agent is rolled out on the fake game on seeds 1000 to 1005 (both scenarios, 40 turns), and every step it took is a candidate, with end-of-turn steps thinned to one per game. Greedy's one-line reason is the demonstration's reasoning. `napoleon demos --out demos.jsonl` writes the same pool to a file, `napoleon demos --from runs/greedy.jsonl --out demos.jsonl` builds it from a finished fake-game run by replaying it (the replay must reproduce every recorded snapshot hash), and the file can be edited by hand.
