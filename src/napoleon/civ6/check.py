@@ -272,17 +272,24 @@ def check_attack(backend: Civ6Backend, lua: Lua, opts: Options) -> CheckResult:
     result = backend.apply(MoveUnit(unit_id=warrior.id, to=barb.coord))
     after = backend.snapshot()
     target = next((u for u in after.units if u.coord == barb.coord and u.owner == barb.owner), None)
+    me = next((u for u in after.units if u.id == warrior.id), None)
     evidence = {
         "warrior": warrior.id,
         "target": {"coord": barb.coord.model_dump(), "hp": barb.hp},
         "result": result.model_dump(),
         "target_after": None if target is None else {"hp": target.hp},
+        "warrior_hp": [warrior.hp, None if me is None else me.hp],
     }
     if not result.ok:
         return CheckResult("attack", FAIL, f"MoveUnit attack was refused: {result.error}", evidence)
     if target is None or target.hp != barb.hp:
         how = "gone from its tile" if target is None else f"hp {barb.hp} -> {target.hp}"
         return CheckResult("attack", PASS, f"barbarian {how} after the attack", evidence)
+    # Foreign hp is not read (tile labels only), so a barbarian that survives looks unchanged;
+    # damage to our own warrior still shows that combat happened.
+    if me is None or me.hp < warrior.hp:
+        how = "was lost" if me is None else f"hp {warrior.hp} -> {me.hp}"
+        return CheckResult("attack", PASS, f"combat happened: our warrior {how}", evidence)
     return CheckResult("attack", FAIL, "barbarian unchanged after the attack", evidence)
 
 

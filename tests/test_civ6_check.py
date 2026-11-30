@@ -165,6 +165,18 @@ def test_attack_fail_when_nothing_changes():
     assert r.status == FAIL and "unchanged" in r.reason
 
 
+def test_attack_pass_when_the_barbarian_survives_but_our_warrior_is_hurt():
+    backend, source = make(barbarian_at=(11, 9))
+
+    async def trade_blows(i, x, y):
+        source._by_index(i).health -= 30
+        return "Attack resolved"
+
+    source.attack_unit = trade_blows
+    r = run(check.check_attack, backend, allow_attack=True)
+    assert r.status == PASS and "combat happened" in r.reason
+
+
 def test_attack_fail_when_refused():
     backend, source = make(barbarian_at=(11, 9))
 
