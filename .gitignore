@@ -10,4 +10,5 @@ build/
 runs/
 adapters/
 .venv-fv/
+.venv-dc/
 .hypothesis/

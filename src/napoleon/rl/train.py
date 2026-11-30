@@ -200,7 +200,7 @@ class TrainResult:
     seconds: float
 
 
-def _log_row(done, eps, scenarios, evals, extra):
+def _log_row(done, eps, evals, extra):
     row = {
         "episodes": done,
         "train_return": round(float(np.mean([e.ret for e in eps])), 4),
@@ -258,7 +258,7 @@ def train(
             next_eval = done + eval_every
             make = lambda: RLAgent(policy=policy, sample=agent == "ppo")  # noqa: E731
             evals = evaluate(make, scenarios, eval_seeds, eval_turns)
-            row = _log_row(done, eps, scenarios, evals, {k: round(v, 4) for k, v in extra.items()})
+            row = _log_row(done, eps, evals, {k: round(v, 4) for k, v in extra.items()})
             row["seconds"] = round(time.time() - start, 1)
             curve.append(row)
             if log:
