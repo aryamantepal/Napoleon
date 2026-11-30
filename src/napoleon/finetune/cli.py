@@ -123,7 +123,7 @@ def _run(args: argparse.Namespace) -> int:
     model = args.model or DEFAULT_MODEL
     scenarios, seeds = args.scenarios, _seeds(args.seeds)
     result = evaluate_student(
-        lambda: MLXClient(model, args.adapter),
+        lambda: MLXClient(model, args.adapter, temperature=args.temperature),
         args.out,
         scenarios=scenarios,
         seeds=seeds,
@@ -133,5 +133,6 @@ def _run(args: argparse.Namespace) -> int:
         label=args.label or ("tuned" if args.adapter else "base"),
     )
     result["greedy_score_mean"] = greedy_reference(scenarios, seeds, args.turns)
+    result["temperature"] = args.temperature
     print(json.dumps(result, indent=2))
     return 0

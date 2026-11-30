@@ -332,6 +332,12 @@ def build_parser() -> argparse.ArgumentParser:
     f_eval.add_argument("--seeds", nargs="+", default=["0-1"])
     f_eval.add_argument("--turns", type=int, default=12)
     f_eval.add_argument("--max-steps", type=int, default=120)
+    f_eval.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="student sampling temperature (0 = greedy decoding)",
+    )
     f_eval.add_argument("--out", type=Path, default=Path("runs/finetune-eval"))
     f_eval.add_argument("--label", default=None)
     student_options(f_eval)

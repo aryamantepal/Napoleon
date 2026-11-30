@@ -293,3 +293,27 @@ def test_rl_teacher_labels_legal_actions_and_names_examples(tmp_path):
     examples = D.greedy_examples(seeds=(2000,), scenarios=("default",), turns=4, teacher=teacher)
     assert examples and {e.source for e in examples} == {"rl:ppo"}
     assert all(e.action in e.snapshot.legal_actions for e in examples)
+
+
+def test_cli_eval_passes_temperature_to_the_student(monkeypatch, tmp_path, capsys):
+    import napoleon.finetune.cli as fcli
+    import napoleon.finetune.evaluate as ev
+
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, model, adapter, *, temperature=0.0):
+            seen["temperature"] = temperature
+
+    monkeypatch.setattr(fcli, "require_mlx", lambda: None)
+    monkeypatch.setattr(M, "MLXClient", FakeClient)
+
+    def evaluate(make, out, **kw):
+        make()
+        return {}
+
+    monkeypatch.setattr(ev, "evaluate_student", evaluate)
+    monkeypatch.setattr(ev, "greedy_reference", lambda *a: 0.0)
+    assert main(["finetune", "eval", "--out", str(tmp_path), "--temperature", "0.7"]) == 0
+    assert seen["temperature"] == 0.7
+    assert json.loads(capsys.readouterr().out)["temperature"] == 0.7
