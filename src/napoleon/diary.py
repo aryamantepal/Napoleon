@@ -20,7 +20,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from napoleon.agents.prompting import GAME_RULES, action_json, render_snapshot
 from napoleon.llm import LLMClient, clean_reply, extract_json
 from napoleon.schema import Coord, Snapshot, UnitCommandName
 from napoleon.usage import Usage
@@ -145,6 +144,8 @@ class Diary:
 
     def note(self, snap: Snapshot, action: object) -> None:
         """Record an action the agent chose; actions are kept for the turn they were chosen in."""
+        from napoleon.agents.prompting import action_json  # lazily: the schema needs no agents
+
         if snap.turn != self.turn:
             self.turn, self.actions = snap.turn, []
         text = action_json(action) if isinstance(action, BaseModel) else str(action)[:200]
@@ -155,6 +156,8 @@ class Diary:
 
     def messages(self, snap: Snapshot) -> list[dict[str, str]]:
         """The request for the entry about ``self.turn``, which has just ended."""
+        from napoleon.agents.prompting import GAME_RULES, render_snapshot
+
         done = "\n".join(f"- {a}" for a in self.actions) or "- none"
         prompt = (
             render_snapshot(snap, legal=False)

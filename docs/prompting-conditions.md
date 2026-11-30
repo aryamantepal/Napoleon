@@ -44,6 +44,27 @@ The condition is stored in the run header (`diary`, `diary_window`). `napoleon s
 the turn log shows the moves of the current turn, and the diary carries what the agent made of
 earlier turns.
 
+## Plan follow-through
+
+CivBench found that only about half of an agent's stated concrete next moves happened within
+10 turns: 48% for Opus 4.6, 63% for GPT-5.4 and 66% for Gemini 3.1 Pro. Napoleon measures the
+same knowing-doing gap from the diary's typed `intents`, so nothing is read out of free text
+and no model judges anything.
+
+An intent stated in the entry for turn `t` is **fulfilled** when an accepted action of the same
+type on the same target is taken in turns `t+1` to `t+N`. The default N is 10, and
+`--followthrough-window` on `report` and `metrics` changes it. Same target means the unit id
+(or a move's destination tile), the city id or item name for production, and the tech or civic
+name. A `unit_command` intent that names a command needs that command. An intent whose window
+passes unmatched is **expired**, and **partial** if an action of its type went to another target
+meanwhile. One whose window outlasts the game is **censored** and left out of the rate.
+Restating an open intent does not count it twice.
+
+`napoleon metrics RUN` prints the counts, the fulfilled share and the median delay.
+`napoleon report` and `sweep` add `intents`, `followthrough` and `followthrough_delay` to
+`summary.csv` and `runs.csv`, and a follow-through column to `summary.md`, pooled per agent and
+condition. Runs without a diary show `-`, not zero.
+
 ## Where demonstrations come from
 
 By default the greedy agent is rolled out on the fake game on seeds 1000 to 1005 (both scenarios, 40 turns), and every step it took is a candidate, with end-of-turn steps thinned to one per game. Greedy's one-line reason is the demonstration's reasoning. `napoleon demos --out demos.jsonl` writes the same pool to a file, `napoleon demos --from runs/greedy.jsonl --out demos.jsonl` builds it from a finished fake-game run by replaying it (the replay must reproduce every recorded snapshot hash), and the file can be edited by hand.
