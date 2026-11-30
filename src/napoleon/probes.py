@@ -1,0 +1,255 @@
+"""Behaviour fingerprints: a hash of what an agent does on a fixed set of short games.
+
+A probe is an agent plus `napoleon run` flags. Its fingerprint hashes every prompt the agent
+sends, every action it returns with its reasoning, the game's answer, and the final snapshot,
+over ``PROBE_GAMES``. LLM agents talk to ``ProbeClient``, a deterministic stand-in model, so
+a fingerprint needs no model server and changes exactly when the agent's prompts or its
+handling of replies change. For an LLM agent a different prompt is different behaviour, so
+that is the right notion of "changed".
+
+``sprt/fingerprints.json`` holds the fingerprint of every probe in ``PROBES`` at the current
+code. A test checks the file is current, and ``napoleon gate`` requires an SPRT
+(``napoleon sprt``) for every probe a pull request changes or adds. See ``docs/sprt.md``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import tempfile
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from napoleon.agents.base import Agent
+from napoleon.llm import LLMResponse, Message
+from napoleon.usage import Usage
+
+LOCK_PATH = Path("sprt/fingerprints.json")
+LOCK_FORMAT = "napoleon-fingerprints"
+
+# Games on every scenario, long enough to reach late-game code (buildings after pottery and
+# writing, rival expansion, barbarian waves) and everything an option switches on (turn logs,
+# stances, demonstrations, end-of-game reflection, scheduled refinements). Shorter games
+# missed real changes: a different building order only shows after turn 40.
+PROBE_GAMES: tuple[tuple[str, int], ...] = (
+    ("default", 0),
+    ("bad_opening", 0),
+    ("skirmish", 0),
+    ("default", 1),
+)
+PROBE_TURNS = 60
+PROBE_MAX_STEPS = 1200
+
+END_TURN = '{"type":"end_turn"}'
+
+
+@dataclass(frozen=True)
+class Probe:
+    """An agent configuration whose behaviour is locked: ``napoleon run --agent A *args``."""
+
+    name: str
+    agent: str
+    args: tuple[str, ...] = ()
+
+    @property
+    def flags(self) -> frozenset[str]:
+        """The options this probe switches on, as names (``--turn-log`` gives ``turn_log``)."""
+        return frozenset(a[2:].replace("-", "_") for a in self.args if a.startswith("--"))
+
+
+# One probe per agent in its default configuration, and one per prompting condition on the
+# agent it was built for. A new opt-in behaviour adds a probe here.
+PROBES: tuple[Probe, ...] = (
+    Probe("random", "random"),
+    Probe("greedy", "greedy"),
+    Probe("rl-ppo", "rl", ("--checkpoint", "models/ppo.npz")),
+    Probe("rl-q", "rl", ("--checkpoint", "models/q.npz")),
+    Probe("direct", "direct"),
+    Probe("direct+turn_log", "direct", ("--turn-log",)),
+    Probe("direct+no_cot", "direct", ("--no-cot",)),
+    Probe("direct+shots", "direct", ("--shots", "3")),
+    Probe("direct+stance", "direct", ("--stance", "aggressive")),
+    Probe("react", "react"),
+    Probe("reflexion", "reflexion"),
+    Probe("voyager", "voyager"),
+    Probe("voyager+turn_log", "voyager", ("--turn-log",)),
+    Probe("continual", "continual"),
+)
+BY_NAME = {p.name: p for p in PROBES}
+
+
+def get_probe(name: str) -> Probe:
+    try:
+        return BY_NAME[name]
+    except KeyError:
+        raise ValueError(f"unknown probe {name!r}; choose from {sorted(BY_NAME)}") from None
+
+
+class ProbeClient:
+    """A deterministic stand-in model that records a hash of every request.
+
+    Its policy is simple and total: on a prompt that lists legal actions it ends the turn when
+    that is legal and otherwise tries each legal action once per turn, in order; on a ReAct
+    prompt without the list it calls ``list_options`` first; anything else gets a small JSON
+    object with a note, which agents treat as an unusable or empty reply.
+    """
+
+    model = "probe"
+
+    def __init__(self) -> None:
+        self.requests: list[str] = []
+        self._turn: str | None = None
+        self._tried: list[str] = []
+
+    def complete(self, messages: list[Message], *, max_tokens: int = 1024) -> LLMResponse:
+        blob = json.dumps(messages, sort_keys=True, ensure_ascii=False)
+        self.requests.append(hashlib.sha256(blob.encode()).hexdigest())
+        text = self._reply(messages)
+        usage = Usage(calls=1, input_tokens=max(1, len(blob) // 4), output_tokens=len(text) // 4)
+        return LLMResponse(text, usage)
+
+    def _reply(self, messages: list[Message]) -> str:
+        last = messages[-1]["content"] if messages else ""
+        lines = [ln for ln in last.splitlines() if ln.startswith('{"type"')]
+        if not lines:
+            system = messages[0]["content"] if messages else ""
+            if "list_options" in system and not last.startswith("Observation"):
+                return json.dumps({"thought": "look", "tool": "list_options", "args": {}})
+            return json.dumps({"thought": "probe", "note": "probe"})
+        turn = next(
+            (
+                ln
+                for m in reversed(messages)
+                for ln in m["content"].splitlines()
+                if ln.startswith("Turn ")
+            ),
+            "",
+        )
+        if turn != self._turn:
+            self._turn, self._tried = turn, []
+        fresh = [ln for ln in lines if ln not in self._tried] or lines
+        choice = END_TURN if END_TURN in lines else fresh[0]
+        self._tried.append(choice)
+        return json.dumps({"thought": "probe", "reasoning": "probe", "action": json.loads(choice)})
+
+
+def probe_args(probe: Probe, workdir: Path) -> argparse.Namespace:
+    """The parsed `napoleon run` arguments for ``probe``, with its files kept in ``workdir``."""
+    from napoleon.cli import build_parser
+
+    args = build_parser().parse_args(["run", "--agent", probe.agent, *probe.args])
+    args.memory = workdir / "memory.jsonl"
+    args.skills = workdir / "skills.json"
+    return args
+
+
+def build_probe_agent(probe: Probe, client: ProbeClient, workdir: Path) -> Agent:
+    from napoleon.cli import build_agent
+
+    return build_agent(probe_args(probe, workdir), client=client)
+
+
+def _canonical_run(path: Path, requests: list[str]) -> bytes:
+    """The behaviour in a run file: what was asked, done and answered, without timing."""
+    from napoleon.recording import load_run, snapshot_hash
+
+    run = load_run(path)
+    rows: list[object] = [run.header.scenario, run.header.seed]
+    for s in run.steps:
+        action = s.action.model_dump(mode="json") if s.action is not None else s.raw_action
+        rows.append(
+            [
+                s.snapshot_hash,
+                action,
+                s.reasoning,
+                s.result.model_dump(mode="json"),
+                s.agent_events,
+            ]
+        )
+    if run.footer is not None:
+        rows.append([snapshot_hash(run.footer.final_snapshot), run.footer.reason])
+    rows.append(requests)
+    return json.dumps(rows, sort_keys=True, ensure_ascii=False, default=str).encode()
+
+
+def fingerprint(probe: Probe, root: Path | None = None) -> str:
+    """The behaviour fingerprint of ``probe`` at the code that is imported.
+
+    ``root`` is the directory relative paths in the probe's flags resolve against (the
+    repository root; default: the current directory)."""
+    import os
+
+    from napoleon.env import CivEnv
+    from napoleon.fake import FakeCivGame
+    from napoleon.runner import run_game
+
+    digest = hashlib.sha256()
+    old = Path.cwd()
+    if root is not None:
+        os.chdir(root)
+    try:
+        for scenario, seed in PROBE_GAMES:
+            with tempfile.TemporaryDirectory(prefix="napoleon-probe-") as tmp:
+                work = Path(tmp)
+                client = ProbeClient()
+                agent = build_probe_agent(probe, client, work)
+                out = work / "run.jsonl"
+                env = CivEnv(FakeCivGame(max_turns=PROBE_TURNS))
+                run_game(
+                    env,
+                    agent,
+                    out,
+                    backend="fake",
+                    scenario=scenario,
+                    seed=seed,
+                    max_steps=PROBE_MAX_STEPS,
+                )
+                digest.update(_canonical_run(out, client.requests))
+    finally:
+        os.chdir(old)
+    return digest.hexdigest()[:16]
+
+
+def fingerprints(names: Iterable[str] | None = None, root: Path | None = None) -> dict[str, str]:
+    chosen = [get_probe(n) for n in names] if names is not None else list(PROBES)
+    return {p.name: fingerprint(p, root) for p in chosen}
+
+
+def lock_data(prints: dict[str, str]) -> dict[str, object]:
+    return {
+        "format": LOCK_FORMAT,
+        "version": 1,
+        "games": [list(g) for g in PROBE_GAMES],
+        "turns": PROBE_TURNS,
+        "max_steps": PROBE_MAX_STEPS,
+        "probes": {
+            name: {
+                "agent": BY_NAME[name].agent,
+                "args": list(BY_NAME[name].args),
+                "fingerprint": fp,
+            }
+            for name, fp in sorted(prints.items())
+        },
+    }
+
+
+def parse_lock(text: str) -> dict[str, dict[str, object]]:
+    """The ``probes`` table of a lock file: name -> {agent, args, fingerprint}."""
+    data = json.loads(text)
+    if not isinstance(data, dict) or data.get("format") != LOCK_FORMAT:
+        raise ValueError("not a napoleon fingerprint lock")
+    probes = data.get("probes")
+    if not isinstance(probes, dict):
+        raise ValueError("lock has no probes table")
+    return probes
+
+
+def read_lock(path: Path = LOCK_PATH) -> dict[str, dict[str, object]]:
+    return parse_lock(path.read_text(encoding="utf-8"))
+
+
+def write_lock(prints: dict[str, str], path: Path = LOCK_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(lock_data(prints), indent=2) + "\n", encoding="utf-8")

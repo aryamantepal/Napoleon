@@ -371,6 +371,73 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--out", type=Path, default=None, help="default: <run>.replay.json")
     replay.add_argument("--html", type=Path, default=None, help="default: <run>.replay.html")
     replay.add_argument("--no-html", action="store_true")
+
+    fp = sub.add_parser(
+        "fingerprint",
+        help="hash each probe's behaviour (agent + flags) on fixed games; see docs/sprt.md",
+    )
+    fp.add_argument("--probe", nargs="+", default=None, help="probes to hash (default: all)")
+    fp.add_argument("--write", action="store_true", help="update sprt/fingerprints.json")
+    fp.add_argument(
+        "--check", action="store_true", help="exit 1 if sprt/fingerprints.json is not current"
+    )
+
+    sprt = sub.add_parser(
+        "sprt",
+        help="play two probes on the same games until a sequential test decides",
+        description=(
+            "Plays --new and --base (probes from `napoleon fingerprint`) on the same fake "
+            "games and runs a sequential probability ratio test on wins, draws and losses "
+            "by final score. See docs/sprt.md."
+        ),
+    )
+    sprt.add_argument("--new", required=True, metavar="PROBE", help="the changed behaviour")
+    sprt.add_argument("--base", required=True, metavar="PROBE", help="what it is compared with")
+    sprt.add_argument(
+        "--base-ref",
+        default=None,
+        metavar="REF",
+        help="play the base side at this git ref (a change to existing behaviour)",
+    )
+    sprt.add_argument(
+        "--kind",
+        choices=["gainer", "non-regression", "ablation"],
+        required=True,
+        help="gainer: is it better; non-regression: is it no worse; ablation: measure a new "
+        "opt-in behaviour against the configuration without it",
+    )
+    sprt.add_argument("--elo0", type=float, default=None, help="H0 (default by kind)")
+    sprt.add_argument("--elo1", type=float, default=None, help="H1 (default by kind)")
+    sprt.add_argument("--alpha", type=float, default=0.1, help="false H1 rate (default 0.1)")
+    sprt.add_argument("--beta", type=float, default=0.1, help="false H0 rate (default 0.1)")
+    sprt.add_argument("--max-games", type=int, default=100)
+    sprt.add_argument(
+        "--scenarios", nargs="+", choices=SCENARIOS, default=["default", "bad_opening"]
+    )
+    sprt.add_argument("--seed", type=int, default=0, help="first seed; seeds count up")
+    sprt.add_argument("--turns", type=int, default=20)
+    sprt.add_argument("--max-steps", type=int, default=100, help="per game")
+    sprt.add_argument("--workers", type=int, default=1, help="games in parallel threads")
+    sprt.add_argument("--runs", type=Path, default=None, help="run files (default runs/sprt/...)")
+    sprt.add_argument("--out", type=Path, default=None, help="report (default sprt/reports/...)")
+    sprt.add_argument("--resume", action="store_true", help="reuse finished games in --runs")
+    model = sprt.add_argument_group(
+        "model", "for LLM probes; every other option that changes play belongs to the probe"
+    )
+    model.add_argument("--model", default=None, help=f"default {DEFAULT_MODEL}")
+    model.add_argument("--base-url", default=None, help=f"default {DEFAULT_BASE_URL}")
+    model.add_argument("--api-key-env", default=API_KEY_ENV, metavar="NAME")
+    model.add_argument("--temperature", type=float, default=0.2)
+    model.add_argument("--no-think", action="store_true", help="turn off Qwen3 thinking")
+    model.add_argument("--json-mode", action="store_true")
+    model.add_argument("--price-in", type=float, default=0.0)
+    model.add_argument("--price-out", type=float, default=0.0)
+
+    gate = sub.add_parser(
+        "gate", help="check that every behaviour change in this branch has a passing SPRT"
+    )
+    gate.add_argument("--base-ref", default="origin/main", help="what the branch is compared with")
+    gate.add_argument("--summary", type=Path, default=None, help="also append markdown here")
     return parser
 
 
@@ -492,7 +559,133 @@ def main(argv: list[str] | None = None) -> int:
         files = {"replay": str(out)} | ({"html": str(html)} if html else {})
         print(json.dumps({"turns": len(replay["frames"]), "steps": len(replay["steps"])} | files))
         return 0
+    if args.command == "fingerprint":
+        return _fingerprint(args)
+    if args.command == "sprt":
+        return _sprt(args)
+    if args.command == "gate":
+        from napoleon.gate import render, run_gate
+
+        verdict = run_gate(args.base_ref)
+        text = render(verdict, args.base_ref)
+        print(text)
+        if args.summary is not None:
+            with args.summary.open("a", encoding="utf-8") as fh:
+                fh.write(text)
+        return 0 if verdict.ok else 1
     build_parser().print_help()
+    return 0
+
+
+# Default SPRT bounds by kind: wide, because LLM games are slow; the gate allows no wider.
+SPRT_BOUNDS = {"gainer": (0.0, 200.0), "ablation": (0.0, 200.0), "non-regression": (-200.0, 0.0)}
+
+
+def _fingerprint(args: argparse.Namespace) -> int:
+    from napoleon.probes import LOCK_PATH, fingerprints, read_lock, write_lock
+
+    prints = fingerprints(args.probe)
+    if args.check:
+        lock = read_lock() if LOCK_PATH.exists() else {}
+        stale: dict[str, tuple[str, str | None]] = {
+            n: (str(lock.get(n, {}).get("fingerprint")), fp)
+            for n, fp in prints.items()
+            if str(lock.get(n, {}).get("fingerprint")) != fp
+        }
+        stale |= {n: (str(lock[n].get("fingerprint")), None) for n in lock if n not in prints}
+        if args.probe is None and stale:
+            for n, (old, new) in sorted(stale.items()):
+                print(f"{n}: lock {old}, code {new}", file=sys.stderr)
+            print("napoleon: run `napoleon fingerprint --write`", file=sys.stderr)
+            return 1
+    if args.write:
+        if args.probe is not None:
+            print("napoleon: --write needs every probe; drop --probe", file=sys.stderr)
+            return 2
+        write_lock(prints)
+    print(json.dumps(prints, indent=2))
+    return 0
+
+
+def _sprt(args: argparse.Namespace) -> int:
+    from napoleon.match import (
+        GameSettings,
+        LocalSide,
+        RefSide,
+        client_flags,
+        default_report_path,
+        run_match,
+    )
+    from napoleon.probes import get_probe
+    from napoleon.sprt import SPRT, GameRow
+
+    try:
+        new_probe, base_probe = get_probe(args.new), get_probe(args.base)
+        lo, hi = SPRT_BOUNDS[args.kind]
+        test = SPRT(
+            lo if args.elo0 is None else args.elo0,
+            hi if args.elo1 is None else args.elo1,
+            args.alpha,
+            args.beta,
+        )
+    except ValueError as exc:
+        print(f"napoleon: {exc}", file=sys.stderr)
+        return 2
+    flags = client_flags(args)
+    new = LocalSide(new_probe, flags)
+    base: LocalSide | RefSide = (
+        RefSide(base_probe, flags, args.base_ref, Path("."))
+        if args.base_ref
+        else LocalSide(base_probe, flags)
+    )
+    uses_model = new_probe.agent in LLM_AGENTS or base_probe.agent in LLM_AGENTS
+    model = (
+        {
+            "model": args.model or DEFAULT_MODEL,
+            "base_url": args.base_url or DEFAULT_BASE_URL,
+            "temperature": args.temperature,
+            "no_think": args.no_think,
+        }
+        if uses_model
+        else {}
+    )
+    report_path = args.out or default_report_path(args.new, args.base, args.base_ref)
+    runs = args.runs or Path("runs/sprt") / report_path.stem
+
+    def show(row: GameRow) -> None:
+        print(
+            f"game {row.game}: {row.scenario} seed {row.seed}  new {row.new_score} "
+            f"base {row.base_score}  {row.outcome}  LLR {row.llr:+.3f} "
+            f"[{test.lower:.3f}, {test.upper:.3f}]",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    try:
+        report = run_match(
+            new,
+            base,
+            test,
+            kind=args.kind,
+            scenarios=args.scenarios,
+            seed=args.seed,
+            game=GameSettings(turns=args.turns, max_steps=args.max_steps),
+            max_games=args.max_games,
+            runs_dir=runs,
+            report_path=report_path,
+            model=model,
+            workers=args.workers,
+            resume=args.resume,
+            on_game=show,
+        )
+    except (LLMError, RuntimeError, ValueError) as exc:
+        print(f"napoleon: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if isinstance(base, RefSide):
+            base.close()
+    s = report.summary
+    print(json.dumps({"report": str(report_path)} | s.model_dump(), indent=2))
     return 0
 
 
@@ -570,13 +763,15 @@ def _civ6_check(args: argparse.Namespace) -> int:
     return exit_code(results)
 
 
-def build_agent(args: argparse.Namespace) -> Agent:
-    """Make the agent a ``run`` command asked for, with an LLM client where it needs one."""
+def build_agent(args: argparse.Namespace, client: LLMClient | None = None) -> Agent:
+    """Make the agent a ``run`` command asked for, with an LLM client where it needs one.
+
+    ``client`` replaces the one the arguments describe (fingerprints use a stand-in model)."""
     if args.agent not in LLM_AGENTS:
         return make_agent(args.agent, checkpoint=args.checkpoint, sample=args.sample)
     agent = make_agent(
         args.agent,
-        build_client(args),
+        client if client is not None else build_client(args),
         memory_path=args.memory,
         skills_path=args.skills,
         **_agent_options(args),
