@@ -124,7 +124,7 @@ class ContinualAgent:
         self._failures: list[str] = []
         self._last_skill: str | None = None
         self._checkpoint: tuple[hx.Harness, int, Any] | None = None
-        self.refinements = self.rollbacks = self.free_steps = self.delegations = 0
+        self.rollbacks = self.free_steps = self.delegations = 0
 
     @property
     def client(self) -> LLMClient:
@@ -175,7 +175,7 @@ class ContinualAgent:
         self.trajectory, self.step, self.active = [], 0, None
         self._checkpoint = None
         self._failures, self._last_skill = [], None
-        self.refinements = self.rollbacks = self.free_steps = self.delegations = 0
+        self.rollbacks = self.free_steps = self.delegations = 0
         self.dir = self._dir_option
         if self.fewshot:
             self.fewshot.reset(seed)
@@ -475,7 +475,6 @@ class ContinualAgent:
         n = max(self.rollback.min_steps, self.schedule.interval)
         before_stats = window_stats(self.trajectory[-n:])
         result = self.refiner.refine(self.h, window)
-        self.refinements += 1
         event = {
             "type": "harness_refined",
             "step": self.step,

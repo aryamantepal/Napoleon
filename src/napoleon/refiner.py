@@ -21,7 +21,6 @@ from napoleon.llm import LLMClient, clean_reply, extract_json
 from napoleon.skills import verify_skill
 from napoleon.usage import Usage
 
-PASSES = ("prompt", "subagents", "skills", "memory")
 CLIP = 300
 
 
