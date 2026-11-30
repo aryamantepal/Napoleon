@@ -55,16 +55,9 @@ def run_with_hash_seed(agent: str, hash_seed: int) -> list[str]:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-GREEDY_XFAIL = pytest.mark.xfail(
-    reason="GreedyAgent breaks ties by set order (PYTHONHASHSEED dependent); fixed on the "
-    "perf-snapshot branch, remove this mark when that merges",
-    strict=False,
-)
-
-
 @pytest.mark.parametrize(
     "agent",
-    ["random", pytest.param("greedy", marks=GREEDY_XFAIL), "rl", "rl_argmax"],
+    ["random", "greedy", "rl", "rl_argmax"],
 )
 def test_games_are_identical_under_different_hash_seeds(agent):
     """The fake game plus each non-LLM agent: identical snapshot-hash chains for PYTHONHASHSEED
