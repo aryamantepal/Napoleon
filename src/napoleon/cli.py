@@ -176,6 +176,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sk.add_argument("--clear-skills", action="store_true", help="voyager: start with no skills")
 
+    c6 = sub.add_parser(
+        "civ6-check",
+        help="check the Civ VI backend's assumptions against a running game",
+        description=(
+            "Connects to a running Civ VI and runs the first-session checks. Load a throwaway "
+            "save first: --allow-orders, --allow-attack and --turns change the game."
+        ),
+    )
+    c6.add_argument("--port", type=int, default=4318, help="FireTuner port")
+    c6.add_argument("--allow-orders", action="store_true", help="fortify and skip a unit (check 2)")
+    c6.add_argument("--allow-attack", action="store_true", help="attack an adjacent barbarian")
+    c6.add_argument(
+        "--turns",
+        type=int,
+        default=0,
+        help="end this many turns with the greedy agent while collecting blockers (default 0)",
+    )
+    c6.add_argument("--out", type=Path, default=Path("runs/civ6-check"))
+
     sweep = sub.add_parser(
         "sweep", help="run an agents x scenarios x seeds matrix and write comparison tables"
     )
@@ -400,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(json.dumps(_summary(m) | {"run_file": str(out)}, indent=2))
         return 0
+    if args.command == "civ6-check":
+        return _civ6_check(args)
     if args.command == "sweep":
         return _sweep(args)
     if args.command == "train":
@@ -511,6 +532,21 @@ def _agent_options(args: argparse.Namespace) -> dict:
         "max_reflections": args.max_reflections,
         "verify": False if args.no_verify else None,
     }
+
+
+def _civ6_check(args: argparse.Namespace) -> int:
+    from napoleon.civ6.check import Options, exit_code, run_checks, write_report
+    from napoleon.civ6.live import connect
+
+    print(
+        "civ6-check: load a throwaway save first; the options below change the game.",
+        file=sys.stderr,
+    )
+    backend = connect({}, port=args.port)
+    opts = Options(allow_orders=args.allow_orders, turns=args.turns, allow_attack=args.allow_attack)
+    results = run_checks(backend, backend.source.run_lua, opts)
+    print(write_report(results, opts, args.out))
+    return exit_code(results)
 
 
 def build_agent(args: argparse.Namespace):

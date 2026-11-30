@@ -30,6 +30,12 @@ class CivEnv:
         self.steps = 0
         return self.backend.snapshot()
 
+    def attach(self) -> Snapshot:
+        """Start from a backend that is already running a game, without resetting it."""
+        self._ready = True
+        self.steps = 0
+        return self.backend.snapshot()
+
     def observe(self) -> Snapshot:
         self._check_ready()
         return self.backend.snapshot()
