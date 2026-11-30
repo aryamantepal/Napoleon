@@ -22,6 +22,7 @@ from napoleon.agents import LLM_AGENTS
 from napoleon.agents.base import Agent
 from napoleon.env import CivEnv
 from napoleon.fake import FakeCivGame
+from napoleon.followthrough import DEFAULT_WINDOW, pooled
 from napoleon.llm import LLMError
 from napoleon.metrics import RunMetrics, compute_metrics, median_trajectory, recovery_turn
 from napoleon.recording import load_run
@@ -207,13 +208,13 @@ class RunRow:
     diary: bool = False
 
 
-def collect_runs(root: str | Path) -> list[RunRow]:
+def collect_runs(root: str | Path, window: int = DEFAULT_WINDOW) -> list[RunRow]:
     """Every run file under ``root``. Where a cell has several episodes, only its last counts."""
     best: dict[tuple, RunRow] = {}
     for path in sorted(Path(root).rglob("*.jsonl")):
         try:
             run = load_run(path)
-            metrics = compute_metrics(run)
+            metrics = compute_metrics(run, window)
         except (ValueError, KeyError):
             continue  # not a run file, or an empty one
         m = _EPISODE.search(path.stem)
@@ -276,6 +277,7 @@ def summarize(rows: Sequence[RunRow]) -> list[dict]:
             "output_tokens": round(mean(m.output_tokens for m in ms)),
             "cost_usd": round(sum(m.cost_usd for m in ms), 6),
             "cost_per_run_usd": round(mean(m.cost_usd for m in ms), 6),
+            **_followthrough_columns(ms),
             "recovery_ratio": None,
             "recovery_turn": None,
             "recovered": None,
@@ -283,6 +285,20 @@ def summarize(rows: Sequence[RunRow]) -> list[dict]:
         out.append(row)
     _add_recovery(out, rows)
     return out
+
+
+def _followthrough_columns(ms: Sequence[RunMetrics]) -> dict:
+    """Plan follow-through pooled over the runs: intents stated, the share fulfilled within the
+    window (of those it was possible to judge), and the median delay; None without diaries."""
+    ft = pooled([m.followthrough for m in ms])
+    if ft is None:
+        return {"intents": None, "followthrough": None, "followthrough_delay": None}
+    rate = ft.rate
+    return {
+        "intents": ft.stated,
+        "followthrough": None if rate is None else round(rate, 4),
+        "followthrough_delay": ft.median_delay,
+    }
 
 
 def _add_recovery(summary: list[dict], rows: Sequence[RunRow]) -> None:
@@ -340,6 +356,9 @@ COLUMNS = [
     "output_tokens",
     "cost_usd",
     "cost_per_run_usd",
+    "intents",
+    "followthrough",
+    "followthrough_delay",
     "recovery_ratio",
     "recovery_turn",
     "recovered",
@@ -360,20 +379,28 @@ def write_runs_csv(rows: Sequence[RunRow], path: str | Path) -> None:
         "turns", "steps",
         "final_score",
         "cities", "population", "techs", "illegal_rate", "llm_calls", "input_tokens",
-        "output_tokens", "cost_usd", "run_file",
+        "output_tokens", "cost_usd", "intents", "followthrough", "followthrough_delay",
+        "run_file",
     ]  # fmt: skip
     with Path(path).open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(cols)
         for r in rows:
             m = r.metrics
+            ft = m.followthrough
+            rate = None if ft is None else ft.rate
+            follow = [
+                "" if ft is None else ft.stated,
+                "" if rate is None else round(rate, 4),
+                "" if ft is None or ft.median_delay is None else ft.median_delay,
+            ]
             writer.writerow(
                 [
                     r.agent, r.shots, r.cot, r.stance, r.diary, r.scenario, r.seed, r.episode,
                     r.reason or "cut off", m.turns_played,
                     m.steps, m.final_score, m.cities_by_turn[-1][1], m.population_by_turn[-1][1],
                     m.techs_by_turn[-1][1], round(m.illegal_action_rate, 4), m.llm_calls,
-                    m.input_tokens, m.output_tokens, round(m.cost_usd, 6), str(r.path),
+                    m.input_tokens, m.output_tokens, round(m.cost_usd, 6), *follow, str(r.path),
                 ]
             )  # fmt: skip
 
@@ -404,6 +431,7 @@ def markdown(summary: Sequence[dict]) -> str:
         ("techs", "techs"), ("illegal_rate", "illegal rate"), ("steps", "steps"),
         ("llm_calls", "model calls"), ("actions_per_turn", "actions/turn"),
         ("calls_per_turn", "calls/turn"), ("cost_usd", "cost USD"),
+        ("followthrough", "follow-through"),
     ]  # fmt: skip
     lines = ["## Results", ""]
     lines += _table(
@@ -445,9 +473,13 @@ def markdown(summary: Sequence[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_report(root: str | Path, out_dir: str | Path | None = None) -> tuple[list[dict], Path]:
-    """Aggregate every run file under ``root`` into summary.csv, runs.csv and summary.md."""
-    rows = collect_runs(root)
+def write_report(
+    root: str | Path, out_dir: str | Path | None = None, window: int = DEFAULT_WINDOW
+) -> tuple[list[dict], Path]:
+    """Aggregate every run file under ``root`` into summary.csv, runs.csv and summary.md.
+
+    ``window`` is the plan follow-through window in turns."""
+    rows = collect_runs(root, window)
     summary = summarize(rows)
     out = Path(out_dir) if out_dir else Path(root)
     out.mkdir(parents=True, exist_ok=True)
