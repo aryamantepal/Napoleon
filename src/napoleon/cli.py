@@ -375,9 +375,17 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="aggregate the run files in a directory into tables")
     report.add_argument("path", type=Path)
     report.add_argument("--out", type=Path, default=None, help="default: the same directory")
+    report.add_argument(
+        "--followthrough-window",
+        type=int,
+        default=10,
+        metavar="N",
+        help="turns a diary intent has to be carried out (default 10)",
+    )
 
     metrics = sub.add_parser("metrics", help="print metrics for a recorded run")
     metrics.add_argument("path", type=Path)
+    metrics.add_argument("--followthrough-window", type=int, default=10, metavar="N")
 
     compare = sub.add_parser("compare", help="overlay several run files on one HTML page")
     compare.add_argument("paths", type=Path, nargs="+")
@@ -547,14 +555,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         from napoleon.sweep import write_report
 
-        summary, out = write_report(args.path, args.out)
+        summary, out = write_report(args.path, args.out, args.followthrough_window)
         print((out / "summary.md").read_text(encoding="utf-8"))
         return 0 if summary else 1
     if args.command == "metrics":
         from napoleon.metrics import compute_metrics
         from napoleon.recording import load_run
 
-        print(json.dumps(_summary(compute_metrics(load_run(args.path))), indent=2))
+        metrics = compute_metrics(load_run(args.path), args.followthrough_window)
+        print(json.dumps(_summary(metrics), indent=2))
         return 0
     if args.command == "compare":
         from napoleon.replay import write_compare
@@ -922,6 +931,7 @@ def _summary(m: RunMetrics) -> dict[str, Any]:
         "input_tokens": m.input_tokens,
         "output_tokens": m.output_tokens,
         "cost_usd": round(m.cost_usd, 6),
+        "followthrough": None if m.followthrough is None else m.followthrough.summary(),
     }
 
 
