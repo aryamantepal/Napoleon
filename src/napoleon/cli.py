@@ -75,6 +75,14 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
     llm.add_argument(
         "--diary-window", type=int, default=None, metavar="K", help="diary entries shown (5)"
     )
+    llm.add_argument(
+        "--rival-check",
+        type=int,
+        default=None,
+        metavar="N",
+        help="direct, voyager: every N turns ask the agent to assess the rivals (a board_check "
+        "in its reply); reports count checks requested, done and right",
+    )
     llm.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
     llm.add_argument("--price-in", type=float, default=0.0, help="USD per million input tokens")
     llm.add_argument("--price-out", type=float, default=0.0, help="USD per million output tokens")
@@ -247,6 +255,15 @@ def build_parser() -> argparse.ArgumentParser:
         choices=STANCE_NAMES,
         default=["none"],
         help="strategy stances to compare, for example none aggressive (LLM agents only)",
+    )
+    sweep.add_argument(
+        "--rival-checks",
+        nargs="+",
+        type=int,
+        default=None,
+        metavar="N",
+        help="compare rival-check intervals, for example 0 5 (0 = off; direct and voyager "
+        "only; default: --rival-check or off)",
     )
     sweep.add_argument(
         "--diaries",
@@ -763,6 +780,7 @@ def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
         "turn_log": args.turn_log or None,
         "diary": args.diary or None,
         "diary_window": args.diary_window,
+        "rival_check": args.rival_check or None,
         "demos": args.demos,
         "shots": args.shots if isinstance(args.shots, int) else None,
         "stance": args.stance if isinstance(getattr(args, "stance", None), str) else None,
@@ -874,6 +892,7 @@ def _sweep(args: argparse.Namespace) -> int:
                 "shots": cell.shots,
                 "stance": cell.stance,
                 "diary": cell.diary or None,
+                "rival_check": cell.rival_check or None,
             },
         )
         if hasattr(agent, "memory"):
@@ -889,7 +908,8 @@ def _sweep(args: argparse.Namespace) -> int:
         )
         print(
             f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots} stance {c.stance}"
-            f"{' diary' if c.diary else ''}] {state}",
+            f"{' diary' if c.diary else ''}"
+            f"{f' rival-check {c.rival_check}' if c.rival_check else ''}] {state}",
             file=sys.stderr,
         )
 
@@ -908,6 +928,7 @@ def _sweep(args: argparse.Namespace) -> int:
         shots=args.shots,
         stances=args.stances,
         diaries=[d == "on" for d in args.diaries] if args.diaries else [args.diary],
+        rival_checks=args.rival_checks or [args.rival_check or 0],
     )
     summary, _ = write_report(out)
     print((out / "summary.md").read_text(encoding="utf-8"))
@@ -932,6 +953,7 @@ def _summary(m: RunMetrics) -> dict[str, Any]:
         "output_tokens": m.output_tokens,
         "cost_usd": round(m.cost_usd, 6),
         "followthrough": None if m.followthrough is None else m.followthrough.summary(),
+        "rival_check": None if m.rival_check is None else m.rival_check.summary(),
     }
 
 

@@ -7,6 +7,7 @@ from napoleon.agents.prompting import TurnLog, direct_messages, parse_reply, ret
 from napoleon.diary import DEFAULT_WINDOW, Diary
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, make_client
+from napoleon.rivalcheck import RivalCheck
 from napoleon.schema import Snapshot
 from napoleon.stance import stance_section
 from napoleon.usage import Usage
@@ -36,10 +37,12 @@ class DirectAgent:
         stance: str = "none",
         diary: bool = False,
         diary_window: int = DEFAULT_WINDOW,
+        rival_check: int | None = None,
     ) -> None:
         self._client = client
         self.turn_log = TurnLog() if turn_log else None
         self.diary = Diary(diary_window) if diary else None
+        self.rival_check = RivalCheck(rival_check) if rival_check else None
         self.max_retries = max_retries
         self.max_tokens = max_tokens
         self.cot = cot
@@ -64,6 +67,7 @@ class DirectAgent:
             "turn_log": self.turn_log is not None,
             "diary": self.diary is not None,
             **({"diary_window": self.diary.window} if self.diary else {}),
+            **({"rival_check": self.rival_check.every} if self.rival_check else {}),
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
 
@@ -72,6 +76,8 @@ class DirectAgent:
             self.turn_log.reset()
         if self.diary:
             self.diary.reset()
+        if self.rival_check:
+            self.rival_check.reset()
         if self.fewshot:
             self.fewshot.reset(seed)
 
@@ -82,6 +88,8 @@ class DirectAgent:
             messages[-1]["content"] += self.turn_log.render(snapshot)
         if self.diary:
             messages[-1]["content"] += self.diary.render()
+        if self.rival_check:
+            messages[-1]["content"] += self.rival_check.section(snapshot)
         if self.fewshot:
             messages[1:1] = self.fewshot.messages(snapshot)
         usage = written or Usage()
@@ -92,6 +100,8 @@ class DirectAgent:
             if parsed.action is not None:
                 note = f"[after {attempt} retries] " if attempt else ""
                 self._log(snapshot, parsed.action)
+                if self.rival_check:
+                    events += self.rival_check.take(snapshot, reply.text)
                 return Decision(parsed.action, note + (parsed.reasoning or ""), usage, events)
             assert parsed.error is not None  # a reply with no action always says why
             messages += [
