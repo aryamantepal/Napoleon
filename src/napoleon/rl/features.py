@@ -105,7 +105,7 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
             if isinstance(a, UnitCommand):
                 row[base_cmd + COMMANDS.index(a.command)] = 1.0
                 if a.command == "found_city" and u is not None:
-                    row[base_site] = site_value(tiles, u.coord) / MAX_VALUE
+                    row[base_site] = min(site_value(tiles, u.coord) / MAX_VALUE, 1.0)
             elif u is not None:
                 to = a.to
                 row[base_move] = to in enemy_set
@@ -120,7 +120,7 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
                 row[base_move + 6] = to in sites
                 row[base_move + 7] = u.hp / 100
                 if u.type == "settler":
-                    row[base_site + 1] = site_value(tiles, to) / MAX_VALUE
+                    row[base_site + 1] = min(site_value(tiles, to) / MAX_VALUE, 1.0)
         elif isinstance(a, SetProduction):
             row[base_name + name_ix[a.item]] = 1.0
         elif isinstance(a, SetResearch):

@@ -39,7 +39,10 @@ def tile_value(terrain: str | None) -> float:
 
 
 def site_value(terrain: dict[Coord, str], at: Coord) -> float:
-    """Centre plus the mean of the ring, 0 (desert in desert) to 4 (grassland in grassland)."""
+    """Centre plus the mean of the ring, 0 (desert in desert) to 4 (grassland in grassland).
+
+    With civ6's ``_hills`` names a tile can be worth 3, so the value can reach 6; clamp it
+    when normalising by ``MAX_VALUE``."""
     ring = [tile_value(terrain.get(c)) for c in neighbors(at)]
     return tile_value(terrain.get(at)) + sum(ring) / len(ring)
 

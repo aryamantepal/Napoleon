@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from napoleon.backend import GameBackend
 from napoleon.schema import Action, EndTurn, Snapshot, StepResult, parse_action
@@ -47,6 +47,11 @@ class CivEnv:
         if snap.done:
             return snap, StepResult(ok=False, error="game is over", done=True)
 
+        if not isinstance(action, BaseModel | dict | str):
+            kind = type(action).__name__
+            return snap, StepResult(
+                ok=False, error=f"malformed action: expected an object, got {kind}"
+            )
         try:
             parsed = action if not isinstance(action, dict | str) else parse_action(action)
         except ValidationError as exc:
