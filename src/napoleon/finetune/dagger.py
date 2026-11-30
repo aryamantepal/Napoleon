@@ -104,7 +104,11 @@ def rollout(
 def _read_examples(path: Path) -> list[D.Example]:
     if not path.exists():
         return []
-    return [D.Example.model_validate_json(ln) for ln in path.read_text().splitlines() if ln]
+    return [
+        D.Example.model_validate_json(ln)
+        for ln in path.read_text(encoding="utf-8").split("\n")
+        if ln
+    ]
 
 
 def _append_examples(path: Path, examples: Sequence[D.Example]) -> None:
@@ -143,7 +147,11 @@ def dagger(
         else GameState.start(cfg.scenarios, cfg.train_seeds, 0, cfg.turns)
     )
     log_path = out / "dagger_log.jsonl"
-    done_before = len(log_path.read_text().splitlines()) if log_path.exists() else 0
+    done_before = (
+        sum(1 for ln in log_path.read_text(encoding="utf-8").split("\n") if ln)
+        if log_path.exists()
+        else 0
+    )
     summaries: list[dict] = []
     for it in range(done_before + 1, done_before + cfg.iterations + 1):
         trained = (adapters / ADAPTER_FILE).exists()

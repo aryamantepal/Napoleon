@@ -52,7 +52,7 @@ class ReflectionMemory:
     def load(self) -> list[Reflection]:
         if not self.path.exists():
             return []
-        lines = self.path.read_text(encoding="utf-8").splitlines()
+        lines = self.path.read_text(encoding="utf-8").split("\n")
         return [Reflection.model_validate_json(ln) for ln in lines if ln.strip()]
 
     def append(self, reflection: Reflection) -> None:

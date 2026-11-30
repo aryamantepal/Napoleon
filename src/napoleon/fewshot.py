@@ -127,7 +127,7 @@ def save_demos(demos: list[Demo], path: str | Path) -> None:
 
 
 def load_demos(path: str | Path) -> list[Demo]:
-    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    lines = Path(path).read_text(encoding="utf-8").split("\n")
     return [Demo.model_validate_json(ln) for ln in lines if ln.strip()]
 
 
