@@ -35,7 +35,7 @@ DEFAULT = FakeSetup(
     land_radius=0,
     pace=1.0,
     tree_ends_game=True,
-    scenarios=("default", "bad_opening", "skirmish"),
+    scenarios=("default", "bad_opening", "skirmish", "snowball"),
 )
 
 # Civ VI Standard map: 106 x 66 = 6996 tiles; a hex disc of radius 48 has 7057. 8 players

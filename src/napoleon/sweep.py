@@ -28,7 +28,7 @@ from napoleon.metrics import RunMetrics, compute_metrics, median_trajectory, rec
 from napoleon.recording import load_run
 from napoleon.runner import run_episodes
 
-# Agents that can keep a per-turn diary (``--diary``).
+# Agents that can keep a per-turn diary (``--diary``) and do rival checks (``--rival-check``).
 DIARY_AGENTS = frozenset({"direct", "voyager"})
 REFERENCE = "default"
 BAD_OPENING = "bad_opening"
@@ -43,15 +43,17 @@ class Cell:
     shots: int = 0  # few-shot demonstrations; 0 is the zero-shot baseline
     stance: str = "none"  # stated strategy; "none" is the baseline
     diary: bool = False  # the per-turn diary condition
+    rival_check: int = 0  # turns between board checks; 0 is off
 
     @property
     def stem(self) -> str:
-        # Zero-shot, no-stance, no-diary cells keep the old name so existing sweeps still resume.
+        # Cells with every condition off keep the old name so existing sweeps still resume.
         return (
             f"{self.scenario}-seed{self.seed}"
             + (f"-shots{self.shots}" if self.shots else "")
             + (f"-stance-{self.stance}" if self.stance != "none" else "")
             + ("-diary" if self.diary else "")
+            + (f"-rivalcheck{self.rival_check}" if self.rival_check else "")
         )
 
 
@@ -153,6 +155,7 @@ def run_sweep(
     shots: Sequence[int] = (0,),
     stances: Sequence[str] = ("none",),
     diaries: Sequence[bool] = (False,),
+    rival_checks: Sequence[int] = (0,),
 ) -> list[CellResult]:
     """Play every (agent, scenario, seed, shots, stance, diary) cell with a fresh agent from
     ``factory``.
@@ -161,11 +164,12 @@ def run_sweep(
     the other agents run once, without them."""
     out = Path(out_dir)
     cells = [
-        Cell(a, sc, s, k, st, dy)
+        Cell(a, sc, s, k, st, dy, rc)
         for a in agents
         for k in (shots if a in LLM_AGENTS else (0,))
         for st in (stances if a in LLM_AGENTS else ("none",))
         for dy in (diaries if a in DIARY_AGENTS else (False,))
+        for rc in (rival_checks if a in DIARY_AGENTS else (0,))
         for sc in scenarios
         for s in seeds
     ]
@@ -206,6 +210,7 @@ class RunRow:
     cot: bool = True
     stance: str = "none"
     diary: bool = False
+    rival_check: int = 0
 
 
 def collect_runs(root: str | Path, window: int = DEFAULT_WINDOW) -> list[RunRow]:
@@ -230,13 +235,26 @@ def collect_runs(root: str | Path, window: int = DEFAULT_WINDOW) -> list[RunRow]
             bool(run.header.config.get("cot", True)),
             run.header.config.get("stance") or "none",
             bool(run.header.config.get("diary", False)),
+            int(run.header.config.get("rival_check") or 0),
         )
-        key = (row.agent, row.scenario, row.seed, row.shots, row.cot, row.stance, row.diary)
+        key = (
+            row.agent, row.scenario, row.seed, row.shots, row.cot, row.stance, row.diary,
+            row.rival_check,
+        )  # fmt: skip
         if key not in best or row.episode > best[key].episode:
             best[key] = row
     return sorted(
         best.values(),
-        key=lambda r: (r.agent, r.shots, r.cot, r.stance, r.diary, r.scenario, r.seed),
+        key=lambda r: (
+            r.agent,
+            r.shots,
+            r.cot,
+            r.stance,
+            r.diary,
+            r.rival_check,
+            r.scenario,
+            r.seed,
+        ),  # fmt: skip
     )
 
 
@@ -248,9 +266,9 @@ def summarize(rows: Sequence[RunRow]) -> list[dict]:
     """One dict per (agent, prompting condition, scenario), in a stable order."""
     groups: dict[tuple, list[RunRow]] = defaultdict(list)
     for r in rows:
-        groups[(r.agent, r.shots, r.cot, r.stance, r.diary, r.scenario)].append(r)
+        groups[(r.agent, r.shots, r.cot, r.stance, r.diary, r.rival_check, r.scenario)].append(r)
     out = []
-    for (agent, shots, cot, stance, diary, scenario), rs in sorted(groups.items()):
+    for (agent, shots, cot, stance, diary, rival_check, scenario), rs in sorted(groups.items()):
         ms = [r.metrics for r in rs]
         scores = [m.final_score for m in ms]
         row = {
@@ -259,6 +277,7 @@ def summarize(rows: Sequence[RunRow]) -> list[dict]:
             "cot": cot,
             "stance": stance,
             "diary": diary,
+            "rival_check": rival_check,
             "scenario": scenario,
             "runs": len(rs),
             "score_mean": round(mean(scores), 2),
@@ -278,6 +297,7 @@ def summarize(rows: Sequence[RunRow]) -> list[dict]:
             "cost_usd": round(sum(m.cost_usd for m in ms), 6),
             "cost_per_run_usd": round(mean(m.cost_usd for m in ms), 6),
             **_followthrough_columns(ms),
+            **_rival_check_columns(ms),
             "recovery_ratio": None,
             "recovery_turn": None,
             "recovered": None,
@@ -301,6 +321,19 @@ def _followthrough_columns(ms: Sequence[RunMetrics]) -> dict:
     }
 
 
+def _rival_check_columns(ms: Sequence[RunMetrics]) -> dict:
+    """Rival checks pooled over the runs; None where the condition was off."""
+    got = [m.rival_check for m in ms if m.rival_check is not None]
+    if not got:
+        return {"rival_checks": None, "rival_checks_done": None, "rival_check_accuracy": None}
+    judged = sum(s.judged for s in got)
+    return {
+        "rival_checks": sum(s.requested for s in got),
+        "rival_checks_done": sum(s.done for s in got),
+        "rival_check_accuracy": round(sum(s.correct for s in got) / judged, 4) if judged else None,
+    }
+
+
 def _add_recovery(summary: list[dict], rows: Sequence[RunRow]) -> None:
     """Compare each agent's bad-opening games with its own normal-opening games.
 
@@ -311,11 +344,16 @@ def _add_recovery(summary: list[dict], rows: Sequence[RunRow]) -> None:
     """
     by = defaultdict(list)
     for r in rows:
-        by[(r.agent, r.shots, r.cot, r.stance, r.diary, r.scenario)].append(r.metrics)
+        by[(r.agent, r.shots, r.cot, r.stance, r.diary, r.rival_check, r.scenario)].append(
+            r.metrics
+        )
     for row in summary:
         if row["scenario"] != BAD_OPENING:
             continue
-        cond = (row["agent"], row["shots"], row["cot"], row["stance"], row["diary"])
+        cond = (
+            row["agent"], row["shots"], row["cot"], row["stance"], row["diary"],
+            row["rival_check"],
+        )  # fmt: skip
         ref = by.get((*cond, REFERENCE))
         if not ref:
             continue
@@ -338,6 +376,7 @@ COLUMNS = [
     "cot",
     "stance",
     "diary",
+    "rival_check",
     "scenario",
     "runs",
     "score_mean",
@@ -359,6 +398,9 @@ COLUMNS = [
     "intents",
     "followthrough",
     "followthrough_delay",
+    "rival_checks",
+    "rival_checks_done",
+    "rival_check_accuracy",
     "recovery_ratio",
     "recovery_turn",
     "recovered",
@@ -375,12 +417,13 @@ def write_csv(summary: Sequence[dict], path: str | Path) -> None:
 
 def write_runs_csv(rows: Sequence[RunRow], path: str | Path) -> None:
     cols = [
-        "agent", "shots", "cot", "stance", "diary", "scenario", "seed", "episode", "ended",
+        "agent", "shots", "cot", "stance", "diary", "rival_check", "scenario", "seed",
+        "episode", "ended",
         "turns", "steps",
         "final_score",
         "cities", "population", "techs", "illegal_rate", "llm_calls", "input_tokens",
         "output_tokens", "cost_usd", "intents", "followthrough", "followthrough_delay",
-        "run_file",
+        "rival_checks", "rival_checks_done", "rival_check_accuracy", "run_file",
     ]  # fmt: skip
     with Path(path).open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
@@ -394,13 +437,22 @@ def write_runs_csv(rows: Sequence[RunRow], path: str | Path) -> None:
                 "" if rate is None else round(rate, 4),
                 "" if ft is None or ft.median_delay is None else ft.median_delay,
             ]
+            rc = m.rival_check
+            acc = None if rc is None else rc.accuracy
+            checks = [
+                "" if rc is None else rc.requested,
+                "" if rc is None else rc.done,
+                "" if acc is None else round(acc, 4),
+            ]
             writer.writerow(
                 [
-                    r.agent, r.shots, r.cot, r.stance, r.diary, r.scenario, r.seed, r.episode,
+                    r.agent, r.shots, r.cot, r.stance, r.diary, r.rival_check, r.scenario,
+                    r.seed, r.episode,
                     r.reason or "cut off", m.turns_played,
                     m.steps, m.final_score, m.cities_by_turn[-1][1], m.population_by_turn[-1][1],
                     m.techs_by_turn[-1][1], round(m.illegal_action_rate, 4), m.llm_calls,
-                    m.input_tokens, m.output_tokens, round(m.cost_usd, 6), *follow, str(r.path),
+                    m.input_tokens, m.output_tokens, round(m.cost_usd, 6), *follow, *checks,
+                    str(r.path),
                 ]
             )  # fmt: skip
 
@@ -425,13 +477,14 @@ def _table(labels: list[str], rows: list[list]) -> list[str]:
 def markdown(summary: Sequence[dict]) -> str:
     main_cols = [
         ("agent", "agent"), ("shots", "shots"), ("cot", "cot"), ("stance", "stance"),
-        ("diary", "diary"), ("scenario", "scenario"),
+        ("diary", "diary"), ("rival_check", "rival check"), ("scenario", "scenario"),
         ("runs", "runs"),
         ("score_mean", "score"), ("score_sd", "sd"), ("cities", "cities"),
         ("techs", "techs"), ("illegal_rate", "illegal rate"), ("steps", "steps"),
         ("llm_calls", "model calls"), ("actions_per_turn", "actions/turn"),
         ("calls_per_turn", "calls/turn"), ("cost_usd", "cost USD"),
-        ("followthrough", "follow-through"),
+        ("followthrough", "follow-through"), ("rival_checks_done", "rival checks"),
+        ("rival_check_accuracy", "check accuracy"),
     ]  # fmt: skip
     lines = ["## Results", ""]
     lines += _table(

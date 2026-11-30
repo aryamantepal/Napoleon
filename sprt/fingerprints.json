@@ -70,6 +70,15 @@
       ],
       "fingerprint": "dbf87b9ccb9c6dca"
     },
+    "direct+turn_log+rival_check": {
+      "agent": "direct",
+      "args": [
+        "--turn-log",
+        "--rival-check",
+        "5"
+      ],
+      "fingerprint": "74cc25d015d2b59a"
+    },
     "engine": {
       "agent": "engine",
       "args": [],
