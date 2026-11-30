@@ -10,6 +10,7 @@ from pathlib import Path
 from napoleon import __version__
 from napoleon.agents import AGENTS, LLM_AGENTS
 from napoleon.agents.factory import make_agent
+from napoleon.fake import SCENARIOS
 from napoleon.llm import API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MODEL, LLMError
 from napoleon.stance import STANCE_NAMES
 
@@ -126,7 +127,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="civ6 only: the save to load for a scenario (repeatable)",
     )
     run.add_argument("--port", type=int, default=4318, help="civ6 only: FireTuner port")
-    run.add_argument("--scenario", default="default")
+    run.add_argument(
+        "--scenario", default="default", help=f"fake game: one of {', '.join(SCENARIOS)}"
+    )
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--turns", type=int, default=100)
     run.add_argument(
@@ -199,7 +202,9 @@ def build_parser() -> argparse.ArgumentParser:
         "sweep", help="run an agents x scenarios x seeds matrix and write comparison tables"
     )
     sweep.add_argument("--agents", nargs="+", choices=sorted(AGENTS), required=True)
-    sweep.add_argument("--scenarios", nargs="+", default=["default", "bad_opening"])
+    sweep.add_argument(
+        "--scenarios", nargs="+", choices=SCENARIOS, default=["default", "bad_opening"]
+    )
     sweep.add_argument(
         "--seeds", nargs="+", default=["0", "1", "2"], help="seeds, or ranges like 0-4"
     )
@@ -249,7 +254,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train.add_argument("--agent", choices=["ppo", "q"], default="ppo")
     train.add_argument("--episodes", type=int, default=1000)
-    train.add_argument("--scenario", nargs="+", default=["default", "bad_opening"])
+    train.add_argument(
+        "--scenario", nargs="+", choices=SCENARIOS, default=["default", "bad_opening"]
+    )
     train.add_argument("--turns", type=int, default=30, help="game length while training")
     train.add_argument("--eval-turns", type=int, default=50, help="game length for evaluation")
     train.add_argument("--eval-seeds", nargs="+", default=["0-4"], help="held-out seeds")
@@ -328,7 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     f_eval = fsub.add_parser("eval", help="score a student on held-out seeds")
     f_eval.add_argument("--adapter", type=Path, default=None, help="omit for the base model")
-    f_eval.add_argument("--scenarios", nargs="+", default=["default"])
+    f_eval.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=["default"])
     f_eval.add_argument("--seeds", nargs="+", default=["0-1"])
     f_eval.add_argument("--turns", type=int, default=12)
     f_eval.add_argument("--max-steps", type=int, default=120)

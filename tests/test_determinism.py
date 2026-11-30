@@ -11,7 +11,7 @@ from napoleon.agents import GreedyAgent
 from napoleon.env import CivEnv
 from napoleon.fake import FakeCivGame
 h = hashlib.sha256()
-for scenario in ("default", "bad_opening"):
+for scenario in ("default", "bad_opening", "skirmish"):
     for seed in range(3):
         env, agent = CivEnv(FakeCivGame(max_turns=25)), GreedyAgent()
         snap = env.reset(scenario, seed)

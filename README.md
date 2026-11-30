@@ -10,7 +10,7 @@ Status: early. Everything runs on a small deterministic fake game. The civ6-mcp 
 
 - `napoleon.schema`: the turn snapshot and the six typed actions, versioned. This is the contract every backend emits.
 - `napoleon.env.CivEnv`: `reset(scenario, seed)`, `observe()`, `step(action)` over any `GameBackend`. Illegal or malformed actions come back as errors and never change the game.
-- `napoleon.fake.FakeCivGame`: a fogged hex map, settlers, warriors, cities, production, tech and civic trees, turn blockers, barbarians, simple combat and an expanding rival. Scenarios: `default` and `bad_opening`.
+- `napoleon.fake.FakeCivGame`: a fogged hex map, settlers, warriors, cities, production, tech and civic trees, turn blockers, barbarians, simple combat and an expanding rival. Scenarios: `default`, `bad_opening` and `skirmish` (combat-heavy, see [docs/rl.md](docs/rl.md#the-skirmish-scenario)).
 - `napoleon.recording`: JSONL run files with every step, the agent's reasoning, and a full snapshot per turn.
 - `napoleon.metrics`: score, cities, population and techs over turns, illegal-action rate, and recovery from a bad opening.
 - `napoleon.agents`: `random` and `greedy` sanity agents, and the LLM agents. `direct` is a stateless policy: one snapshot in, one JSON action out. `react` first looks things up with read-only tools (`inspect_tile`, `inspect_unit`, `inspect_city`, `list_options`, `find_city_sites`, `threats`), up to a bounded number of lookups, then commits one action, and keeps a short log of its own recent actions. Its whole thought and lookup trace is stored as the step's reasoning. `reflexion` wraps either one (`--base direct|react`): after each game the model reads the run's metrics and a digest of its trajectory, writes a short reflection, and appends it to a JSONL memory file (`runs/memory/reflexion.jsonl`, or `--memory`). The latest few reflections go into the system prompt of every later game, in the same process or a later one. The reflection call's cost is recorded in the run's footer and counted in its metrics. `voyager` keeps a growing skill library: the model can play a primitive action, call a stored skill, or define a new one. A skill is data in a small DSL over the six actions, never code (`napoleon.skills`): ordered rules that each match a legal action, with parameters, conditions and a few ways to choose among moves. New skills are played in fake-game rollouts and stored only if they pass, retrieved by description, and once running they take their following steps without a model call. The library is a JSON file (`runs/skills/library.json`, or `--skills`), so it carries across games.
@@ -31,6 +31,7 @@ Status: early. Everything runs on a small deterministic fake game. The civ6-mcp 
 ```
 napoleon run --agent greedy --turns 100
 napoleon run --agent random --scenario bad_opening --seed 3
+napoleon run --agent greedy --scenario skirmish --turns 30
 napoleon metrics runs/fake-greedy-default-0.jsonl
 napoleon replay runs/fake-greedy-default-0.jsonl   # writes .replay.json and .replay.html
 napoleon compare runs/a.jsonl runs/b.jsonl --html compare.html

@@ -11,7 +11,7 @@ from napoleon.fake import FakeCivGame
 from napoleon.recording import snapshot_hash
 from napoleon.schema import Snapshot
 
-SCENARIOS = ("default", "bad_opening")
+SCENARIOS = ("default", "bad_opening", "skirmish")
 
 scenarios = st.sampled_from(SCENARIOS)
 seeds = st.integers(min_value=0, max_value=10_000)
