@@ -202,7 +202,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
                 look.production[(city_id, name)] = (o.category, o.item_name)
 
     blockers = _blockers(raw, cities)
-    legal = _legal(units, me, tiles, look)
+    legal = _legal(units, me, tiles, look, blockers)
     limit = max_turns or getattr(ov, "max_turns", 0) or DEFAULT_MAX_TURNS
     done = raw.game_over is not None or ov.turn > limit
 
@@ -267,6 +267,7 @@ def _legal(
     me: int,
     tiles: dict[Coord, Tile],
     look: Lookup,
+    blockers: tuple[Blocker, ...] = (),
 ) -> tuple[Action, ...]:
     acts: list[Action] = []
     for u in units:
@@ -288,5 +289,8 @@ def _legal(
         acts.append(SetProduction(city_id=city_id, item=name))
     acts += [SetResearch(tech=t) for t in sorted(look.techs)]
     acts += [SetCivic(civic=c) for c in sorted(look.civics)]
-    acts.append(EndTurn())
+    # As in the fake game, end_turn is legal iff no blocker other than "other" stands.
+    # "other" (pantheon, unknown kinds) has no matching action, so it never hides end_turn.
+    if all(b.kind == "other" for b in blockers):
+        acts.append(EndTurn())
     return tuple(acts)
