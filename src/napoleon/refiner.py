@@ -273,7 +273,7 @@ class Refiner:
         ok = any(o.startswith("ok") for o in outcomes)
         return PassResult("ok" if ok else "unchanged", outcomes, analysis)
 
-    def _prompt_pass(self, h: hx.Harness, evidence: str):
+    def _prompt_pass(self, h: hx.Harness, evidence: str) -> PassResult:
         user = (
             f"PASS: strategy prompt.\nCurrent strategy prompt:\n---\n{h.prompt}\n---\n\n"
             f"{evidence}\n\n"
@@ -285,7 +285,7 @@ class Refiner:
         outcomes = hx.set_prompt(h, parse_markdown(text), self.limits)
         return self._finish("", outcomes)
 
-    def _subagent_pass(self, h: hx.Harness, evidence: str):
+    def _subagent_pass(self, h: hx.Harness, evidence: str) -> PassResult:
         have = (
             "\n".join(
                 f"- id {g.id} {g.name}: {g.description} (tools {g.allowed_tools}, "
@@ -311,7 +311,7 @@ class Refiner:
         out += [hx.retire_subagent(h, r) for r in retires]
         return self._finish(analysis, out)
 
-    def _skill_pass(self, h: hx.Harness, evidence: str):
+    def _skill_pass(self, h: hx.Harness, evidence: str) -> PassResult:
         have = (
             "\n".join(
                 f"- id {s.id} {s.name}: {s.description} (effectiveness {s.effectiveness:.2f}, "
@@ -346,7 +346,7 @@ class Refiner:
         out += [hx.retire_skill(h, r) for r in retires]
         return self._finish(analysis, out)
 
-    def _memory_pass(self, h: hx.Harness, evidence: str):
+    def _memory_pass(self, h: hx.Harness, evidence: str) -> PassResult:
         have = (
             "\n".join(
                 f"- id {m.id} [{m.importance}] {m.title}: {clip(m.content, 120)}" for m in h.memory

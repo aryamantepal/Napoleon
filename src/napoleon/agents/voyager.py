@@ -13,6 +13,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from napoleon.agents.base import Decision
 from napoleon.agents.prompting import (
@@ -86,7 +87,7 @@ SYSTEM_PROMPT = GAME_RULES + "\n" + SKILL_GUIDE
 
 def retrieval_query(snap: Snapshot) -> str:
     """Words describing the situation, matched against skill descriptions."""
-    words = [b.kind for b in snap.blockers]
+    words: list[str] = [b.kind for b in snap.blockers]
     words += [u.type for u in snap.units if u.owner == snap.player.id]
     if any(u.owner != snap.player.id for u in snap.units):
         words.append("enemy attack defend")
@@ -220,6 +221,7 @@ class VoyagerAgent:
                 {"role": "assistant", "content": reply.text},
                 {"role": "user", "content": retry_note(outcome.error, snapshot)},
             ]
+        assert isinstance(outcome, _Rejected)  # a _Chosen outcome returns inside the loop
         why = f"unusable output after {self.max_retries + 1} attempts: {outcome.error}"
         return Decision(outcome.raw, why, usage)
 
@@ -257,7 +259,7 @@ class VoyagerAgent:
             return _Chosen(parsed.action, parsed.reasoning or thought)
         return _Rejected(f"{parsed.error}.", parsed.raw)
 
-    def _start(self, skill: Skill, args: dict, snap: Snapshot):
+    def _start(self, skill: Skill, args: dict[str, Any], snap: Snapshot) -> Action:
         run = SkillRun(skill, args)
         action = run.next_action(snap)
         if action is None:
@@ -268,7 +270,7 @@ class VoyagerAgent:
         self.active = (skill.name, run)
         return action
 
-    def _use_skill(self, obj: dict, thought: str, snap: Snapshot):
+    def _use_skill(self, obj: dict[str, Any], thought: str, snap: Snapshot) -> tuple[Action, str]:
         name = obj["use_skill"]
         skill = self.library.get(name) if isinstance(name, str) else None
         if skill is None:
@@ -279,7 +281,7 @@ class VoyagerAgent:
         self.reused += 1
         return action, f"[skill {skill.name}] {thought}"
 
-    def _new_skill(self, obj: dict, thought: str, snap: Snapshot):
+    def _new_skill(self, obj: dict[str, Any], thought: str, snap: Snapshot) -> tuple[Action, str]:
         skill = parse_skill(obj["new_skill"])
         if skill.name in self.library:
             raise SkillError(f"a skill named {skill.name!r} already exists; pick another name.")

@@ -153,7 +153,11 @@ class Run(_Model):
 
 
 def iter_records(path: str | Path) -> Iterator[RunHeader | StepRecord | RunFooter]:
-    kinds = {"header": RunHeader, "step": StepRecord, "footer": RunFooter}
+    kinds: dict[str, type[RunHeader] | type[StepRecord] | type[RunFooter]] = {
+        "header": RunHeader,
+        "step": StepRecord,
+        "footer": RunFooter,
+    }
     with Path(path).open(encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             if not line.strip():

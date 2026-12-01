@@ -11,6 +11,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import overload
 
 from napoleon.llm import LLMResponse, estimate_tokens
 from napoleon.usage import Usage
@@ -19,6 +20,10 @@ DEFAULT_MODEL = "mlx-community/Qwen3-1.7B-4bit"
 ADAPTER_FILE = "adapters.safetensors"
 
 
+@overload
+def resolve_adapter(path: str | Path) -> Path: ...
+@overload
+def resolve_adapter(path: None) -> None: ...
 def resolve_adapter(path: str | Path | None) -> Path | None:
     """Accept a LoRA adapter folder or a DAgger work folder (which keeps it in ``adapters/``)."""
     if path is None:

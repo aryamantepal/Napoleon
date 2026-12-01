@@ -572,7 +572,7 @@ class FakeCivGame:
     def _attack(self, att: _Unit, dfn: _Unit) -> list[str]:
         """Unit-on-unit fight. The winner moves in if the defender dies."""
         a = UNIT_STRENGTH[att.type] * (0.5 + att.hp / (2 * MAX_HP))
-        d = UNIT_STRENGTH[dfn.type] + (FORTIFY_BONUS if dfn.fortified else 0)
+        d: float = UNIT_STRENGTH[dfn.type] + (FORTIFY_BONUS if dfn.fortified else 0)
         d *= 0.5 + dfn.hp / (2 * MAX_HP)
         events: list[str] = []
         att.moves_left = 0
@@ -769,10 +769,10 @@ class FakeCivGame:
             city.hp = min(MAX_HP, city.hp + HEAL_PER_TURN)
         self.turn += 1
         self._update_sight()
-        done = self._done()
-        if done:
+        over = self._done()
+        if over:
             events.append("game over")
-        return StepResult(ok=True, events=tuple(events), turn_ended=True, done=done)
+        return StepResult(ok=True, events=tuple(events), turn_ended=True, done=over)
 
     def _complete(self, city: _City) -> str:
         item = city.production

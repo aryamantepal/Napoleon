@@ -54,7 +54,7 @@ class LiveSource:
         turns as save scumming and aborts the run, but every Napoleon episode starts
         with one.
         """
-        result = await self._gs.load_game_save(save_name)
+        result: str = await self._gs.load_game_save(save_name)
         if result.lstrip().startswith(("Error", "ERR", "FAILED")):
             return result
         self._gs._save_load_history.clear()
@@ -78,10 +78,11 @@ class LiveSource:
 
     async def end_turn_blockers(self) -> list[tuple[str, str]]:
         lines = await self._gs.conn.execute_write(self._lq.build_end_turn_blocking_query())
-        return self._lq.parse_end_turn_blocking(lines)
+        blockers: list[tuple[str, str]] = self._lq.parse_end_turn_blocking(lines)
+        return blockers
 
     async def ready_unit_ids(self) -> list[int]:
-        lines = await self._gs.conn.execute_write(
+        lines: list[str] = await self._gs.conn.execute_write(
             READY_UNITS_LUA.replace("{sentinel}", self._lq.SENTINEL)
         )
         return [int(line.split("|")[1]) for line in lines if line.startswith("READY|")]
@@ -90,7 +91,8 @@ class LiveSource:
         """Run Lua and return its printed lines (``core`` picks the GameCore state)."""
         conn = self._gs.conn
         script = f'{code}\nprint("{self._lq.SENTINEL}")'
-        return await (conn.execute_read(script) if core else conn.execute_write(script))
+        lines: list[str] = await (conn.execute_read(script) if core else conn.execute_write(script))
+        return lines
 
 
 def connect(

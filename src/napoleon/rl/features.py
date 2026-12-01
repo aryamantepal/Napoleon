@@ -8,11 +8,21 @@ free: only legal actions get rows, and the policy is a softmax over those rows.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterable, Sequence
+
 import numpy as np
 
 from napoleon.fake.game import CIVICS, PRODUCTION, TECHS
 from napoleon.hexgrid import distance
-from napoleon.schema import MoveUnit, SetCivic, SetProduction, SetResearch, Snapshot, UnitCommand
+from napoleon.schema import (
+    Coord,
+    MoveUnit,
+    SetCivic,
+    SetProduction,
+    SetResearch,
+    Snapshot,
+    UnitCommand,
+)
 from napoleon.sites import GOOD_SITE, MAX_VALUE, site_value
 
 VERSION = 2  # 2: site quality for found_city and moves; settlers steer to good sites
@@ -33,11 +43,16 @@ def _delta(before: int, after: int) -> float:
     return max(-1.0, min(1.0, (before - after) / 3))
 
 
-def _nearest(coord, others) -> int | None:
+def _nearest(coord: Coord, others: Iterable[Coord]) -> int | None:
     return min((distance(coord, o) for o in others), default=None)
 
 
-def _sites(snap: Snapshot, mine_cities, terrain) -> set:
+def _approach(src: Coord, dst: Coord, others: Collection[Coord]) -> float:
+    """How much closer to the nearest of ``others`` (not empty) a move from src to dst gets."""
+    return _delta(min(distance(src, o) for o in others), min(distance(dst, o) for o in others))
+
+
+def _sites(snap: Snapshot, mine_cities: Sequence[Coord], terrain: dict[Coord, str]) -> set[Coord]:
     """Open city sites, only the good ones when any are known."""
     foreign = [t.coord for t in snap.tiles if t.owner not in (None, snap.player.id)]
     sites = {
@@ -110,11 +125,11 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
                 to = a.to
                 row[base_move] = to in enemy_set
                 if enemies:
-                    row[base_move + 1] = _delta(_nearest(u.coord, enemies), _nearest(to, enemies))
+                    row[base_move + 1] = _approach(u.coord, to, enemies)
                 if cities:
-                    row[base_move + 2] = _delta(_nearest(u.coord, cities), _nearest(to, cities))
+                    row[base_move + 2] = _approach(u.coord, to, cities)
                 if sites and u.type == "settler":
-                    row[base_move + 3] = _delta(_nearest(u.coord, sites), _nearest(to, sites))
+                    row[base_move + 3] = _approach(u.coord, to, sites)
                 row[base_move + 4] = to not in tiles
                 row[base_move + 5] = tiles.get(to) in GOOD_TERRAIN
                 row[base_move + 6] = to in sites

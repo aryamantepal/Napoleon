@@ -69,5 +69,6 @@ action, which counts in the illegal-action rate.
 ```
 python -m pip install -e ".[dev]"
 ruff check . && ruff format --check .
+mypy
 pytest
 ```

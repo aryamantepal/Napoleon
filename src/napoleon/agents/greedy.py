@@ -5,6 +5,7 @@ from __future__ import annotations
 from napoleon.agents.base import Decision
 from napoleon.hexgrid import distance
 from napoleon.schema import (
+    Action,
     Coord,
     EndTurn,
     MoveUnit,
@@ -12,6 +13,7 @@ from napoleon.schema import (
     SetProduction,
     SetResearch,
     Snapshot,
+    Unit,
     UnitCommand,
 )
 from napoleon.sites import GOOD_SITE, site_value, terrain_map
@@ -82,6 +84,7 @@ class GreedyAgent:
                     return Decision(fortify, f"unit {b.ref_id} guards")
                 return Decision(UnitCommand(unit_id=b.ref_id, command="skip"), "nothing to do")
             if b.kind == "city_needs_production":
+                assert b.ref_id is not None  # a missing city id would already fail in _production
                 return Decision(self._production(snap, b.ref_id, legal), "keep the city busy")
             if b.kind == "research_needed":
                 return Decision(SetResearch(tech=snap.tech.available[0]), "next tech in order")
@@ -90,7 +93,7 @@ class GreedyAgent:
 
         return Decision(EndTurn(), "nothing left this turn")
 
-    def _settle_here(self, snap: Snapshot, terrain: dict, u) -> bool:
+    def _settle_here(self, snap: Snapshot, terrain: dict[Coord, str], u: Unit) -> bool:
         """Settle on good land, when out of patience, or when no good site is in reach."""
         waited = snap.turn - self._seen.setdefault(u.id, snap.turn)
         if site_value(terrain, u.coord) >= GOOD_SITE or waited >= PATIENCE:
@@ -132,7 +135,7 @@ class GreedyAgent:
             return 0
         return min(distance(move.to, c.coord) for c in snap.cities)
 
-    def _production(self, snap: Snapshot, city_id: int, legal: set) -> SetProduction:
+    def _production(self, snap: Snapshot, city_id: int, legal: set[Action]) -> SetProduction:
         city = next(c for c in snap.cities if c.id == city_id)
         mine = [u for u in snap.units if u.owner == snap.player.id]
         settlers = sum(1 for u in mine if u.type == "settler")

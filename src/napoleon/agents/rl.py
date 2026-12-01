@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from napoleon.agents.base import Decision
 from napoleon.schema import EndTurn, Snapshot
+
+if TYPE_CHECKING:  # numpy is optional, so these are only imported when an agent is built
+    import numpy as np
+
+    from napoleon.rl.policy import Policy
 
 
 class RLAgent:
@@ -22,13 +28,17 @@ class RLAgent:
     name = "rl"
 
     def __init__(
-        self, checkpoint: str | Path | None = None, *, policy=None, sample: bool | None = None
+        self,
+        checkpoint: str | Path | None = None,
+        *,
+        policy: Policy | None = None,
+        sample: bool | None = None,
     ) -> None:
         self.checkpoint = str(checkpoint) if checkpoint else None
         self.sample = sample
         self.policy = policy
-        self.meta: dict = {"kind": "in-memory"} if policy is not None else {}
-        self._rng = None
+        self.meta: dict[str, Any] = {"kind": "in-memory"} if policy is not None else {}
+        self._rng: np.random.Generator | None = None
 
     def _load(self) -> None:
         if self.policy is not None:
@@ -41,7 +51,7 @@ class RLAgent:
         if self.sample is None:
             self.sample = self.meta.get("kind") == "ppo"
 
-    def config(self) -> dict:
+    def config(self) -> dict[str, Any]:
         keys = ("kind", "episodes", "hidden", "seed")
         return {
             "checkpoint": self.checkpoint,
@@ -65,6 +75,7 @@ class RLAgent:
             self._load()
         if self._rng is None:
             self.reset(0)
+        assert self.policy is not None and self._rng is not None  # set by _load and reset
         if not snapshot.legal_actions:
             return Decision(EndTurn(), "no legal actions")
         import numpy as np

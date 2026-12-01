@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from napoleon.agents import AGENTS, LLM_AGENTS
+from typing import Any
+
+from napoleon.agents import AGENTS, LLM_AGENTS, RLAgent
+from napoleon.agents.base import Agent
 from napoleon.llm import LLMClient
 
 # The prompting condition: few-shot demonstrations, whether to ask for reasoning, and a stated
@@ -42,13 +45,13 @@ OPTIONS: dict[str, tuple[str, ...]] = {
 }
 
 
-def make_agent(name: str, client: LLMClient | None = None, **options):
+def make_agent(name: str, client: LLMClient | None = None, **options: Any) -> Agent:
     if name not in AGENTS:
         raise ValueError(f"unknown agent {name!r}; choose from {sorted(AGENTS)}")
     if name == "rl":
         if options.get("checkpoint") is None:
             raise ValueError("the rl agent needs a checkpoint: pass --checkpoint models/x.npz")
-        agent = AGENTS[name](options["checkpoint"], sample=options.get("sample"))
+        agent = RLAgent(options["checkpoint"], sample=options.get("sample"))  # AGENTS["rl"]
         agent._load()  # fail now, on a bad file, not at the first move
         return agent
     if name not in LLM_AGENTS:

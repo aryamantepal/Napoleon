@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from napoleon.finetune import data as D
 from napoleon.finetune.mlx import (
@@ -18,7 +20,7 @@ from napoleon.finetune.mlx import (
 )
 
 
-def _lora(args: argparse.Namespace, **defaults) -> LoraConfig:
+def _lora(args: argparse.Namespace, **defaults: Any) -> LoraConfig:
     cfg = LoraConfig(model=args.model or DEFAULT_MODEL, **defaults)
     given = {
         "iters": args.iters,
@@ -43,7 +45,7 @@ def _teacher(args: argparse.Namespace) -> D.Teacher:
     return D.LLMTeacher(client, cot=True)
 
 
-def _seeds(tokens):
+def _seeds(tokens: Sequence[str]) -> list[int]:
     from napoleon.sweep import parse_seeds
 
     return parse_seeds(tokens)
@@ -91,7 +93,7 @@ def _run(args: argparse.Namespace) -> int:
         require_mlx()
         from napoleon.finetune.dagger import DaggerConfig, dagger
 
-        cfg = DaggerConfig(
+        dagger_cfg = DaggerConfig(
             iterations=args.iterations,
             steps_per_iter=args.steps_per_iter,
             window=args.window,
@@ -103,7 +105,7 @@ def _run(args: argparse.Namespace) -> int:
         rows = dagger(
             args.out,
             _teacher(args),
-            cfg,
+            dagger_cfg,
             model=args.model or DEFAULT_MODEL,
             adapter=args.adapter,
             log=lambda line: print(line, file=sys.stderr, flush=True),

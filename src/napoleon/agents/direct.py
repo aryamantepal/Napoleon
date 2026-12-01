@@ -82,6 +82,7 @@ class DirectAgent:
                 note = f"[after {attempt} retries] " if attempt else ""
                 self._log(snapshot, parsed.action)
                 return Decision(parsed.action, note + (parsed.reasoning or ""), usage)
+            assert parsed.error is not None  # a reply with no action always says why
             messages += [
                 {"role": "assistant", "content": reply.text},
                 {"role": "user", "content": retry_note(parsed.error, snapshot)},

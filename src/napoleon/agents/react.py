@@ -154,6 +154,7 @@ class ReActAgent:
                 self.recent.append(f"turn {snapshot.turn}: {action_json(step.action)}")
                 return Decision(step.action, "\n".join(trace), usage)
             trace.append(f"Rejected reply: {step.error}")
+            assert step.error is not None  # a reply with no action always says why
             messages.append({"role": "user", "content": retry_note(step.error, snapshot)})
         raw: dict | str = reply.raw if reply is not None else "no usable reply"
         trace.append(f"Gave up after {len(trace)} trace lines without a usable action")

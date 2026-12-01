@@ -229,7 +229,7 @@ def collect_runs(root: str | Path) -> list[RunRow]:
     )
 
 
-def _sd(values: list[float]) -> float:
+def _sd(values: Sequence[float]) -> float:
     return stdev(values) if len(values) > 1 else 0.0
 
 
@@ -365,7 +365,7 @@ def write_runs_csv(rows: Sequence[RunRow], path: str | Path) -> None:
             )  # fmt: skip
 
 
-def _fmt(value) -> str:
+def _fmt(value: object) -> str:
     if value is None:
         return "-"
     if isinstance(value, bool):

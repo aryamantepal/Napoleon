@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
-from napoleon.agents.base import Agent, Decision
+from napoleon.agents.base import Decision
 from napoleon.agents.direct import DirectAgent
 from napoleon.agents.prompting import action_json
 from napoleon.agents.react import ReActAgent
@@ -23,7 +24,7 @@ from napoleon.recording import Run
 from napoleon.schema import Snapshot
 from napoleon.usage import Usage
 
-BASES = {"direct": DirectAgent, "react": ReActAgent}
+BASES: dict[str, type[DirectAgent | ReActAgent]] = {"direct": DirectAgent, "react": ReActAgent}
 DEFAULT_MEMORY = Path("runs/memory/reflexion.jsonl")
 
 COACH_SYSTEM = (
@@ -128,7 +129,7 @@ class ReflexionAgent:
         memory_path: str | Path = DEFAULT_MEMORY,
         max_reflections: int = 3,
         reflection_tokens: int = 700,
-        **base_kwargs,
+        **base_kwargs: Any,
     ) -> None:
         if base not in BASES:
             raise ValueError(f"base must be one of {sorted(BASES)}, got {base!r}")
@@ -137,7 +138,7 @@ class ReflexionAgent:
         self.memory = ReflectionMemory(memory_path)
         self.max_reflections = max_reflections
         self.reflection_tokens = reflection_tokens
-        self.inner: Agent = BASES[base](client, **base_kwargs)
+        self.inner: DirectAgent | ReActAgent = BASES[base](client, **base_kwargs)
         self.loaded = 0
 
     @property

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 
 from napoleon.agents.base import Decision
 from napoleon.agents.prompting import direct_messages
+from napoleon.llm import LLMClient
 from napoleon.schema import Action, Snapshot, StepResult
 
 # Seeds for building training data. Evaluation uses small seeds (0 up) and the few-shot demo
@@ -66,6 +67,7 @@ class GreedyTeacher:
 
     def label(self, snapshot: Snapshot) -> tuple[Action, str | None]:
         d = self._agent.act(snapshot)
+        assert isinstance(d.action, BaseModel)  # this agent only plays typed actions
         return d.action, d.reasoning
 
 
@@ -84,6 +86,7 @@ class RLTeacher:
 
     def label(self, snapshot: Snapshot) -> tuple[Action, str | None]:
         d = self._agent.act(snapshot)
+        assert isinstance(d.action, BaseModel)  # this agent only plays typed actions
         return d.action, d.reasoning
 
 
@@ -94,7 +97,7 @@ class LLMTeacher:
     or illegal the greedy teacher answers instead, so a label is always valid.
     """
 
-    def __init__(self, client, *, cot: bool = True, max_tokens: int = 2048) -> None:
+    def __init__(self, client: LLMClient, *, cot: bool = True, max_tokens: int = 2048) -> None:
         from napoleon.agents.direct import DirectAgent
 
         self._agent = DirectAgent(client, cot=cot, max_tokens=max_tokens)

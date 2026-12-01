@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 from pydantic import BaseModel
 
+from napoleon.agents.base import Agent
 from napoleon.env import CivEnv
 from napoleon.fake import FakeCivGame
 from napoleon.rl import features as F
@@ -102,7 +103,7 @@ def play(
 
 
 def evaluate(
-    make_agent: Callable[[], object], scenarios: Sequence[str], seeds: Sequence[int], turns: int
+    make_agent: Callable[[], Agent], scenarios: Sequence[str], seeds: Sequence[int], turns: int
 ) -> dict[str, float]:
     """Mean final score per scenario for an agent, one fresh agent per game."""
     out: dict[str, float] = {}
@@ -123,7 +124,9 @@ def evaluate(
 # PPO -------------------------------------------------------------------------------------
 
 
-def gae(rewards: np.ndarray, values: np.ndarray, gamma: float, lam: float):
+def gae(
+    rewards: np.ndarray, values: np.ndarray, gamma: float, lam: float
+) -> tuple[np.ndarray, np.ndarray]:
     adv, last = np.zeros(len(rewards)), 0.0
     for t in reversed(range(len(rewards))):
         nxt = values[t + 1] if t + 1 < len(rewards) else 0.0
@@ -200,7 +203,9 @@ class TrainResult:
     seconds: float
 
 
-def _log_row(done, eps, evals, extra):
+def _log_row(
+    done: int, eps: Sequence[Episode], evals: dict[str, float], extra: dict[str, float]
+) -> dict[str, float]:
     row = {
         "episodes": done,
         "train_return": round(float(np.mean([e.ret for e in eps])), 4),
@@ -242,7 +247,7 @@ def train(
     batch = cfg.batch_episodes if agent == "ppo" else 1
     next_eval = eval_every
     while done < episodes:
-        eps = []
+        eps: list[Episode] = []
         for _ in range(min(batch, episodes - done)):
             scenario = scenarios[(done + len(eps)) % len(scenarios)]
             eps_seed = TRAIN_SEED_BASE + done + len(eps)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine, Mapping
+from collections.abc import Awaitable, Mapping
 from typing import Any, TypeVar
 
 from napoleon.civ6.coords import axial_to_offset
@@ -58,7 +58,7 @@ class Civ6Backend:
         self._lookup = Lookup()
         self._ready = False
 
-    def run(self, coro: Coroutine[Any, Any, T]) -> T:
+    def run(self, coro: Awaitable[T]) -> T:
         return self.loop.run_until_complete(coro)
 
     def attach(self) -> None:

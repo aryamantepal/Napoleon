@@ -32,7 +32,7 @@ class Coord(_Model):
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not Coord:
             return NotImplemented
-        return self.q == other.q and self.r == other.r  # type: ignore[attr-defined]
+        return self.q == other.q and self.r == other.r
 
     def __hash__(self) -> int:
         return hash((self.q, self.r))

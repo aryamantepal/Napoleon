@@ -14,7 +14,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -181,7 +181,7 @@ class ScriptedClient:
 
     def __init__(
         self,
-        replies: Sequence[Reply] | Reply,
+        replies: list[Reply] | tuple[Reply, ...] | Reply,
         model: str = "scripted",
         pricing: Pricing | None = None,
     ) -> None:

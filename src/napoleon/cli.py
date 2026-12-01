@@ -6,13 +6,19 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from napoleon import __version__
 from napoleon.agents import AGENTS, LLM_AGENTS
+from napoleon.agents.base import Agent
 from napoleon.agents.factory import make_agent
+from napoleon.backend import GameBackend
 from napoleon.fake import SCENARIOS
-from napoleon.llm import API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MODEL, LLMError
+from napoleon.llm import API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MODEL, LLMClient, LLMError
 from napoleon.stance import STANCE_NAMES
+
+if TYPE_CHECKING:
+    from napoleon.metrics import RunMetrics
 
 
 def _add_llm_options(parser: argparse.ArgumentParser) -> None:
@@ -377,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
 
         name = f"{args.backend}-{args.agent}-{args.scenario}-{args.seed}.jsonl"
         out = args.out or Path("runs") / name
+        backend: GameBackend
         if args.backend == "fake":
             backend = FakeCivGame(max_turns=args.turns)
         else:
@@ -489,7 +496,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def build_client(args: argparse.Namespace):
+def build_client(args: argparse.Namespace) -> LLMClient:
     from napoleon.llm import make_client
     from napoleon.usage import Pricing
 
@@ -504,11 +511,11 @@ def build_client(args: argparse.Namespace):
     )
 
 
-def _continual_options(args: argparse.Namespace) -> dict:
+def _continual_options(args: argparse.Namespace) -> dict[str, Any]:
     from napoleon.harness import Limits
     from napoleon.refiner import RollbackPolicy, Schedule
 
-    def given(**kw):
+    def given(**kw: Any) -> dict[str, Any]:
         return {k: v for k, v in kw.items() if v is not None}
 
     sched = given(
@@ -528,7 +535,7 @@ def _continual_options(args: argparse.Namespace) -> dict:
     }
 
 
-def _agent_options(args: argparse.Namespace) -> dict:
+def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
     return {
         **_continual_options(args),
         "max_retries": args.max_retries,
@@ -557,12 +564,13 @@ def _civ6_check(args: argparse.Namespace) -> int:
     )
     backend = connect({}, port=args.port)
     opts = Options(allow_orders=args.allow_orders, turns=args.turns, allow_attack=args.allow_attack)
-    results = run_checks(backend, backend.source.run_lua, opts)
+    # connect() returns a live source, whose run_lua the Civ6Source protocol does not declare
+    results = run_checks(backend, backend.source.run_lua, opts)  # type: ignore[attr-defined]
     print(write_report(results, opts, args.out))
     return exit_code(results)
 
 
-def build_agent(args: argparse.Namespace):
+def build_agent(args: argparse.Namespace) -> Agent:
     """Make the agent a ``run`` command asked for, with an LLM client where it needs one."""
     if args.agent not in LLM_AGENTS:
         return make_agent(args.agent, checkpoint=args.checkpoint, sample=args.sample)
@@ -624,12 +632,12 @@ def _train(args: argparse.Namespace) -> int:
 
 
 def _sweep(args: argparse.Namespace) -> int:
-    from napoleon.sweep import Cell, parse_seeds, run_sweep, write_report
+    from napoleon.sweep import Cell, CellResult, parse_seeds, run_sweep, write_report
 
     out: Path = args.out
     client = build_client(args) if LLM_AGENTS & set(args.agents) else None
 
-    def factory(cell: Cell):
+    def factory(cell: Cell) -> Agent:
         # Learning agents get their own memory and skill files per cell, so cells never share
         # lessons and can run in parallel.
         tag = f"{cell.agent}-{cell.stem}"  # the stem carries scenario, seed, shots and stance
@@ -646,7 +654,7 @@ def _sweep(args: argparse.Namespace) -> int:
             agent.library.clear()
         return agent
 
-    def progress(result) -> None:
+    def progress(result: CellResult) -> None:
         c = result.cell
         state = (
             "skipped" if result.skipped else f"error: {result.error}" if result.error else "done"
@@ -679,7 +687,7 @@ def _sweep(args: argparse.Namespace) -> int:
     return 1 if failed or not summary else 0
 
 
-def _summary(m) -> dict:
+def _summary(m: RunMetrics) -> dict[str, Any]:
     return {
         "turns_played": m.turns_played,
         "steps": m.steps,
