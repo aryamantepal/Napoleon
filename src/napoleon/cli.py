@@ -130,11 +130,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="SCENARIO=SAVE",
-        help="civ6 only: the save to load for a scenario (repeatable)",
+        help="civ6 only: the save to load for a scenario (repeatable); defaults in "
+        "napoleon.civ6.DEFAULT_SAVES, including ground_control (CivBench's Ground Control)",
     )
     run.add_argument("--port", type=int, default=4318, help="civ6 only: FireTuner port")
     run.add_argument(
-        "--scenario", default="default", help=f"fake game: one of {', '.join(SCENARIOS)}"
+        "--scenario",
+        default="default",
+        help=f"fake game: one of {', '.join(SCENARIOS)}; civ6: a scenario with a save",
     )
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--turns", type=int, default=100)
@@ -454,12 +457,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.backend == "fake":
             backend = FakeCivGame(max_turns=args.turns)
         else:
-            from napoleon.civ6 import Civ6Backend
+            from napoleon.civ6 import DEFAULT_SAVES, Civ6Backend
 
             saves = dict(s.split("=", 1) for s in args.save)
             if args.backend == "civ6":
                 from napoleon.civ6.live import connect
 
+                saves = {**DEFAULT_SAVES, **saves}
                 backend = connect(saves, port=args.port, max_turns=args.turns)
             else:
                 from napoleon.civ6.scripted import ScriptedSource

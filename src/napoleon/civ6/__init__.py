@@ -9,7 +9,7 @@ Napoleon's schema, so nothing parses narrated text.
 one and needs civ6-mcp installed and Civ VI running.
 """
 
-from napoleon.civ6.backend import Civ6Backend
+from napoleon.civ6.backend import DEFAULT_SAVES, Civ6Backend
 from napoleon.civ6.source import Civ6Source
 
-__all__ = ["Civ6Backend", "Civ6Source"]
+__all__ = ["DEFAULT_SAVES", "Civ6Backend", "Civ6Source"]

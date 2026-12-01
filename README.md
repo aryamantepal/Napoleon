@@ -67,6 +67,12 @@ tracked; local models report tokens at zero cost. `--no-think` turns off Qwen3 t
 Ollama's default context window is 4096 tokens, which truncates the prompt from the front once a game has many units and legal actions; start the server with a larger one (for example `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`). Unusable output is retried (`--max-retries`, default 2), then sent to the game as a malformed
 action, which counts in the illegal-action rate.
 
+## Related work
+
+[CivBench](https://arxiv.org/abs/2609.02459) (Wilkinson; [blog](https://www.lwilko.com/blog/i-gave-an-ai-a-civilization), [code](https://github.com/lmwilki/civ6-mcp), [leaderboard](https://civ6-mcp.lwilko.com)) evaluates frontier models on full 330-turn live Civ VI games through civ6-mcp, the same bridge as Napoleon's live backend. Its three scenarios each isolate a blind spot (Ground Control, Snowflake, Cry Havoc). Its findings motivate several conditions here: the per-turn diary (`--diary`) and plan follow-through.
+
+Napoleon is complementary. It uses cheap local models instead of frontier APIs, has RL and fine-tuned baselines, and runs controlled ablations on a fast deterministic simulator, plus checks against the live game. The agents also perceive the game differently. civ6-mcp agents pull state tool by tool, so whatever they don't look up they don't see; CivBench calls this the *sensorium effect*. Napoleon pushes the full snapshot to the agent every step. For live sessions comparable with CivBench's leaderboard, Napoleon plays its Ground Control start ([setup](docs/civ6-live-setup.md#comparable-runs-civbenchs-ground-control)).
+
 ## Development
 
 ```
