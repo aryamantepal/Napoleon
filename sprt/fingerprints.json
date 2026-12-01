@@ -65,7 +65,7 @@
     "engine": {
       "agent": "engine",
       "args": [],
-      "fingerprint": "12f1484a589638fa"
+      "fingerprint": "a9b12ffa3c8ab956"
     },
     "greedy": {
       "agent": "greedy",
@@ -75,7 +75,7 @@
     "random": {
       "agent": "random",
       "args": [],
-      "fingerprint": "c6c3fa17cb16d6e6"
+      "fingerprint": "0578a4d8c61ee39d"
     },
     "react": {
       "agent": "react",
