@@ -25,6 +25,7 @@ Status: early. Everything runs on a small deterministic fake game. The civ6-mcp 
 - `napoleon.usage`: token and cost accounting. Each step in a run file carries its usage, and metrics sum it.
 - `napoleon.replay`: compact replay JSON and a self-contained HTML page per run: hex map with units and cities, click a step to see the map after it, per-step reasoning with model usage and cost, and a chart of score (with the rival), cities, population, techs, cost and calls ([format](docs/replay-format.md)). `napoleon compare` overlays several runs on one page.
 - `napoleon.civ6`: `Civ6Backend` over civ6-mcp's game state, a live connection, and a scripted stand-in for tests.
+- `napoleon.sprt`, `napoleon.probes`, `napoleon.match`, `napoleon.gate`: the behaviour gate. A probe is an agent plus flags, and its fingerprint hashes everything it sends and does on four fixed fake games (LLM agents talk to a deterministic stand-in model). `sprt/fingerprints.json` locks them. Any pull request that moves a fingerprint needs a statistical win-rate test: `napoleon sprt` plays the new and the base behaviour on the same games, scores each game a win, draw or loss by final score, and runs a sequential probability ratio test until it decides. CI's `napoleon gate` checks the reports ([details](docs/sprt.md)).
 
 ## Try it
 
@@ -53,6 +54,8 @@ napoleon sweep --agents random greedy direct react --seeds 0-4 --turns 50 --work
 napoleon report runs/sweep                          # re-aggregate existing run files
 napoleon run --backend civ6-scripted --turns 15
 napoleon run --backend civ6 --save default=napoleon_default   # needs Civ VI open
+napoleon fingerprint --check                        # did any agent's behaviour change?
+napoleon sprt --new greedy --base greedy --base-ref origin/main --kind non-regression
 ```
 
 LLM agents talk to any OpenAI-compatible endpoint. Defaults are Ollama at

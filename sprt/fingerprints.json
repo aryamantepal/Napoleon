@@ -1,0 +1,119 @@
+{
+  "format": "napoleon-fingerprints",
+  "version": 1,
+  "games": [
+    [
+      "default",
+      0
+    ],
+    [
+      "bad_opening",
+      0
+    ],
+    [
+      "skirmish",
+      0
+    ],
+    [
+      "default",
+      1
+    ]
+  ],
+  "turns": 60,
+  "max_steps": 1200,
+  "probes": {
+    "continual": {
+      "agent": "continual",
+      "args": [],
+      "fingerprint": "ba7cd7c60e8b016c"
+    },
+    "direct": {
+      "agent": "direct",
+      "args": [],
+      "fingerprint": "ac65e1c47f48e41f"
+    },
+    "direct+no_cot": {
+      "agent": "direct",
+      "args": [
+        "--no-cot"
+      ],
+      "fingerprint": "fb4ee45e92e9a0dd"
+    },
+    "direct+shots": {
+      "agent": "direct",
+      "args": [
+        "--shots",
+        "3"
+      ],
+      "fingerprint": "07d266af4c9855c5"
+    },
+    "direct+stance": {
+      "agent": "direct",
+      "args": [
+        "--stance",
+        "aggressive"
+      ],
+      "fingerprint": "993976ad2435bfeb"
+    },
+    "direct+turn_log": {
+      "agent": "direct",
+      "args": [
+        "--turn-log"
+      ],
+      "fingerprint": "1a9c606e7c1033a1"
+    },
+    "engine": {
+      "agent": "engine",
+      "args": [],
+      "fingerprint": "12f1484a589638fa"
+    },
+    "greedy": {
+      "agent": "greedy",
+      "args": [],
+      "fingerprint": "d8951063b03a4cc3"
+    },
+    "random": {
+      "agent": "random",
+      "args": [],
+      "fingerprint": "c6c3fa17cb16d6e6"
+    },
+    "react": {
+      "agent": "react",
+      "args": [],
+      "fingerprint": "b55e909aa8e8c25c"
+    },
+    "reflexion": {
+      "agent": "reflexion",
+      "args": [],
+      "fingerprint": "55523ba587000e2f"
+    },
+    "rl-ppo": {
+      "agent": "rl",
+      "args": [
+        "--checkpoint",
+        "models/ppo.npz"
+      ],
+      "fingerprint": "52ebc4cc489394d6"
+    },
+    "rl-q": {
+      "agent": "rl",
+      "args": [
+        "--checkpoint",
+        "models/q.npz"
+      ],
+      "fingerprint": "f8a3d6be88baeac9"
+    },
+    "voyager": {
+      "agent": "voyager",
+      "args": [],
+      "fingerprint": "cce439154655348a"
+    },
+    "voyager+turn_log": {
+      "agent": "voyager",
+      "args": [
+        "--turn-log"
+      ],
+      "fingerprint": "0b3f5dcbb4f829f2"
+    }
+  }
+}
