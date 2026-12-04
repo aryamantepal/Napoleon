@@ -32,6 +32,7 @@ from napoleon.schema import (
     EndTurn,
     Government,
     ImproveTile,
+    MakeTradeRoute,
     MoveUnit,
     Player,
     PolicySlot,
@@ -44,6 +45,7 @@ from napoleon.schema import (
     SetResearch,
     Snapshot,
     Tile,
+    TradeStatus,
     Unit,
     UnitCommand,
     Yields,
@@ -71,6 +73,8 @@ class RawState:
     game_over: Any | None = None
     policies: Any | None = None  # civ6-mcp's GovernmentStatus
     governments: list[tuple[str, bool]] = field(default_factory=list)  # (type, is_current)
+    trade: Any | None = None  # civ6-mcp's TradeRouteStatus
+    trade_destinations: dict[int, list[Any]] = field(default_factory=dict)  # unit_id -> options
 
 
 @dataclass
@@ -85,6 +89,8 @@ class Lookup:
     governments: dict[str, str] = field(default_factory=dict)
     policy_kinds: dict[str, str] = field(default_factory=dict)  # policy -> slot type
     government: str | None = None  # the current government's short name
+    # (trader unit id, target city id) -> destination plot (x, y), civ6-mcp's offset coordinates
+    trade_targets: dict[tuple[int, int], tuple[int, int]] = field(default_factory=dict)
 
 
 def coord(obj: Any) -> Coord:
@@ -146,6 +152,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             )
             look.foreign_units.add(c)
 
+    routed = {t.unit_id for t in getattr(raw.trade, "traders", ()) if t.on_route}
     units = tuple(
         Unit(
             id=u.unit_id,
@@ -156,6 +163,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             moves_left=int(u.moves_remaining),
             max_moves=int(u.max_moves),
             charges=int(getattr(u, "build_charges", 0) or 0),
+            on_route=u.unit_id % 65536 in routed and "trader" in (short(u.unit_type) or ""),
         )
         for u in sorted(raw.units, key=lambda u: u.unit_id)
     ) + tuple(sorted(foreign, key=lambda u: u.id))
@@ -224,7 +232,8 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
     policy_moves = _policy_actions(government, look)
     empty = {s.index for s in government.slots if s.policy is None}
     blockers = _blockers(raw, cities, any(m.slot in empty for m in policy_moves))
-    legal = _legal(units, me, tiles, look, blockers, raw, government, policy_moves)
+    trade = _trade_status(raw)
+    legal = _legal(units, me, tiles, look, blockers, raw, government, policy_moves, cities, trade)
     limit = max_turns or getattr(ov, "max_turns", 0) or DEFAULT_MAX_TURNS
     done = raw.game_over is not None or ov.turn > limit
 
@@ -237,6 +246,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
         tech=tech_state,
         civics=civic_state,
         government=government,
+        trade=trade,
         contacts=contacts,
         tiles=tuple(tiles[c] for c in sorted(tiles, key=lambda c: (c.q, c.r))),
         blockers=blockers,
@@ -244,6 +254,30 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
         done=done,
     )
     return snap, look
+
+
+def _trade_status(raw: RawState) -> TradeStatus:
+    if raw.trade is None:
+        return TradeStatus()
+    return TradeStatus(capacity=int(raw.trade.capacity), used=int(raw.trade.active_count))
+
+
+def _trade_routes(
+    u: Unit, raw: RawState, look: Lookup, cities: tuple[City, ...], trade: TradeStatus
+) -> list[MakeTradeRoute]:
+    """One action per destination civ6-mcp offers an idle trader, while a slot is free.
+    A destination that is one of our cities is named by its city id; any other city gets a
+    negative id from its plot, as foreign units do."""
+    if u.on_route or trade.used >= trade.capacity:
+        return []
+    own = {(c.coord.q, c.coord.r): c.id for c in cities}
+    out = []
+    for d in raw.trade_destinations.get(u.id, ()):
+        target = offset_to_axial(d.x, d.y)
+        city_id = own.get((target.q, target.r), foreign_unit_id(target))
+        look.trade_targets[(u.id, city_id)] = (d.x, d.y)
+        out.append(MakeTradeRoute(unit_id=u.id, target_city_id=city_id))
+    return out
 
 
 def _research(current: str, options: list[Any], type_field: str) -> ResearchState:
@@ -355,6 +389,8 @@ def _legal(
     raw: RawState | None = None,
     government: Government | None = None,
     policy_moves: list[SetPolicy] | None = None,
+    cities: tuple[City, ...] = (),
+    trade: TradeStatus | None = None,
 ) -> tuple[Action, ...]:
     acts: list[Action] = []
     raw = raw or RawState(overview=None, units=[], cities=[], tech=None)
@@ -377,6 +413,8 @@ def _legal(
             acts.append(UnitCommand(unit_id=u.id, command="fortify"))
         if u.type == "settler":
             acts.append(UnitCommand(unit_id=u.id, command="found_city"))
+        if u.type == "trader":
+            acts += _trade_routes(u, raw, look, cities, trade or TradeStatus())
         if u.type == "builder" and u.charges > 0:
             here = tiles.get(u.coord)
             acts += [ImproveTile(unit_id=u.id, improvement=i) for i in improvements.get(u.id, ())]
