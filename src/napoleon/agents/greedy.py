@@ -111,6 +111,7 @@ class GreedyAgent:
         self._sent: set[tuple] = set()  # (turn, unit, from, to) of moves already sent
         self._held: set[tuple[int, int]] = set()  # (turn, unit) told to wait after a stuck move
         self._turn = 0
+        self._refused: set[Coord] = set()  # tiles where found_city was refused as too close
 
     def reset(self, seed: int) -> None:
         self._seen = {}
@@ -119,10 +120,11 @@ class GreedyAgent:
         self._sent = set()
         self._held = set()
         self._turn = 0
+        self._refused = set()
 
     def act(self, snap: Snapshot) -> Decision:
         if snap.turn < self._turn:  # a new game without reset()
-            self._sent, self._held = set(), set()
+            self._sent, self._held, self._refused = set(), set(), set()
         self._turn = snap.turn
         decision = self._choose(snap)
         a = decision.action
@@ -137,6 +139,19 @@ class GreedyAgent:
                 return Decision(skip, f"unit {a.unit_id} could not get through; waits a turn")
             self._sent.add(key)
         return decision
+
+    def observe_result(self, decision: Decision, result, nxt: Snapshot) -> None:
+        """Remember where a city was refused for being too close to one we can't see."""
+        a = decision.action
+        if (
+            isinstance(a, UnitCommand)
+            and a.command == "found_city"
+            and not result.ok
+            and "Too close" in (result.error or "")
+        ):
+            unit = next((u for u in nxt.units if u.id == a.unit_id), None)
+            if unit is not None:
+                self._refused.add(unit.coord)
 
     def _choose(self, snap: Snapshot) -> Decision:
         legal = set(snap.legal_actions)
@@ -289,6 +304,7 @@ class GreedyAgent:
             if can_settle(t.terrain)
             and t.owner is None
             and all(distance(t.coord, c.coord) >= SPACING for c in snap.cities)
+            and all(distance(t.coord, r) > 2 for r in self._refused)
             and all(distance(t.coord, f) >= 4 for f in foreign)
         ]
         return sites

@@ -113,3 +113,21 @@ def test_greedy_does_not_resend_a_move_that_went_nowhere():
     if isinstance(first, MoveUnit):
         again = agent.act(snap).action  # the same snapshot: the move did nothing
         assert again != first and again.command == "skip"
+
+
+def test_greedy_avoids_sites_near_a_refused_founding():
+    from napoleon.agents.base import Decision
+    from napoleon.agents.greedy import GreedyAgent
+    from napoleon.env import CivEnv
+    from napoleon.fake.game import FakeCivGame
+    from napoleon.hexgrid import distance
+    from napoleon.schema import StepResult, UnitCommand
+
+    snap = CivEnv(FakeCivGame()).reset("default", 0)
+    settler = next(u for u in snap.units if u.type == "settler")
+    agent = GreedyAgent()
+    agent.reset(0)
+    refused = StepResult(ok=False, error="Error: CANNOT_FOUND|Too close to La Venta")
+    found = UnitCommand(unit_id=settler.id, command="found_city")
+    agent.observe_result(Decision(found), refused, snap)
+    assert all(distance(c, settler.coord) > 2 for c in agent._sites(snap))
