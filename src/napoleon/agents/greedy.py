@@ -397,11 +397,16 @@ class GreedyAgent:
             (u for u in mine if u.type == "trader" and not u.on_route), key=lambda u: u.id
         )
         for u in idle:
+            coords = {c.id: c.coord for c in snap.cities}
+            # Own cities only: foreign and city-state targets carry ids greedy can't place.
             routes = [
-                a for a in snap.legal_actions if isinstance(a, MakeTradeRoute) and a.unit_id == u.id
+                a
+                for a in snap.legal_actions
+                if isinstance(a, MakeTradeRoute)
+                and a.unit_id == u.id
+                and a.target_city_id in coords
             ]
             if routes:
-                coords = {c.id: c.coord for c in snap.cities}
 
                 def reach(a: MakeTradeRoute, u=u, coords=coords) -> tuple[int, int]:
                     return distance(u.coord, coords[a.target_city_id]), a.target_city_id

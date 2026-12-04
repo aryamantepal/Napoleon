@@ -218,3 +218,13 @@ def test_rl_features_ignore_the_new_action_without_changing_shape():
     assert phi.shape == (len(snap.legal_actions), DIM) and np.isfinite(phi).all()
     row = next(i for i, a in enumerate(snap.legal_actions) if isinstance(a, MakeTradeRoute))
     assert state.shape[0] > 0 and phi[row].any()  # the global features still reach the row
+
+
+def test_greedy_ignores_trade_targets_it_cannot_place():
+    env, game, capital, second = setup()
+    trader = trader_in(game, capital)
+    snap = env.observe()
+    foreign = MakeTradeRoute(unit_id=trader.id, target_city_id=-200050)  # a civ6 city-state
+    snap = snap.model_copy(update={"legal_actions": (*snap.legal_actions, foreign)})
+    decision = GreedyAgent().act(snap)
+    assert decision.action.target_city_id == second.id
