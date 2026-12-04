@@ -10,6 +10,7 @@ against the game once; the setup notes list it as a first-session check.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -27,6 +28,52 @@ for _, unit in Players[me]:GetUnits():Members() do
 end
 print("{sentinel}")
 """
+
+
+# civ6-mcp's Lua assumes Gathering Storm. On the base game, expansion methods such as
+# Player:GetFavor, City:GetCulturalIdentity and Game.GetEras are nil, and calling them
+# fails the whole read. Guarded calls give a default instead. The prelude goes on the
+# script's first line so error line numbers stay the same.
+BASE_GAME_PRELUDE = (
+    "local function __napEras() "
+    "if Game.GetEras then return Game.GetEras() end "
+    "local era = Players[Game.GetLocalPlayer()]:GetEra() "
+    "local zero = function() return 0 end "
+    "return {GetCurrentEra = function() return era end, GetPlayerCurrentScore = zero, "
+    "GetPlayerDarkAgeThreshold = zero, GetPlayerGoldenAgeThreshold = zero} end "
+)
+# Expansion-only methods called with no arguments, and what a guarded call returns.
+EXPANSION_METHODS = {"GetFavor": "0", "GetCulturalIdentity": "nil"}
+_EXPANSION_CALL = re.compile(r"\b(\w+):(" + "|".join(EXPANSION_METHODS) + r")\(\)")
+
+
+def base_game_lua(code: str) -> str:
+    """Make civ6-mcp's Lua run on the base game, without the expansions."""
+    code = _EXPANSION_CALL.sub(
+        lambda m: f"({m[1]}.{m[2]} and {m[1]}:{m[2]}() or {EXPANSION_METHODS[m[2]]})", code
+    )
+    if "Game.GetEras()" in code:
+        code = BASE_GAME_PRELUDE + code.replace("Game.GetEras()", "__napEras()")
+    return code
+
+
+class BaseGameConnection:
+    """A civ6-mcp ``GameConnection`` that runs its Lua through ``base_game_lua``."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+    async def execute_read(self, code: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._conn.execute_read(base_game_lua(code), *args, **kwargs)
+
+    async def execute_write(self, code: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._conn.execute_write(base_game_lua(code), *args, **kwargs)
+
+    async def execute_in_state(self, state: Any, code: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._conn.execute_in_state(state, base_game_lua(code), *args, **kwargs)
 
 
 class LiveSource:
@@ -113,5 +160,5 @@ def connect(
     loop = asyncio.new_event_loop()
     conn = GameConnection(host=host, port=port)
     loop.run_until_complete(conn.connect())
-    source = LiveSource(GameState(conn), lq)
+    source = LiveSource(GameState(BaseGameConnection(conn)), lq)
     return Civ6Backend(source, saves, max_turns=max_turns, loop=loop)
