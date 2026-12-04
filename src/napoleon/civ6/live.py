@@ -127,6 +127,35 @@ def pick_policies(status: Any) -> dict[int, str]:
     return picks
 
 
+# Pantheons for a wide, builder-heavy game on the base game, best first.
+PANTHEON_PREFERENCE = (
+    "BELIEF_FERTILITY_RITES",
+    "BELIEF_RELIGIOUS_SETTLEMENTS",
+    "BELIEF_GOD_OF_THE_FORGE",
+    "BELIEF_DIVINE_SPARK",
+    "BELIEF_CITY_PATRON_GODDESS",
+)
+
+
+def pick_pantheon(status: Any) -> str | None:
+    """The most preferred belief on offer, else the first one, else None."""
+    offered = [b.belief_type for b in getattr(status, "available_beliefs", None) or ()]
+    if getattr(status, "has_pantheon", False) or not offered:
+        return None
+    rank = {b: i for i, b in enumerate(PANTHEON_PREFERENCE)}
+    return min(offered, key=lambda b: (rank.get(b, len(rank)), offered.index(b)))
+
+
+def pick_envoy(status: Any) -> int | None:
+    """Pile envoys on the city-state we already favour most, toward suzerainty."""
+    states = list(getattr(status, "city_states", None) or ())
+    if not states:
+        return None
+    best = max(states, key=lambda c: (c.envoys_sent, -c.player_id))
+    best.envoys_sent += 1  # so several tokens in one turn keep piling on the same one
+    return best.player_id
+
+
 # Starts a load of save {name} (with or without .Civ6Save). The list arrives as an
 # event; the result is left in ExposedMembers.NapLoad for polling.
 LOAD_SAVE_LUA = """
@@ -235,12 +264,25 @@ class LiveSource:
         """End the turn, first filling empty policy slots if the game demands it.
 
         Policy filling is a fallback for slot blockers no policy action cleared. Pending
-        diplomacy is answered first (``_settle_diplomacy``), since agents can't.
+        diplomacy is answered first (``_settle_diplomacy``), and pantheon and envoy
+        blockers are cleared here, since agents have no actions for them yet.
         """
         await self._settle_diplomacy()
         await self.dismiss_advisor()
         blockers = await self.end_turn_blockers()
-        if any(kind == "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" for kind, _ in blockers):
+        kinds = {kind for kind, _ in blockers}
+        if "ENDTURN_BLOCKING_PANTHEON" in kinds:
+            belief = pick_pantheon(await self._gs.get_pantheon_status())
+            if belief:
+                await self._gs.choose_pantheon(belief)
+        if "ENDTURN_BLOCKING_GIVE_INFLUENCE_TOKEN" in kinds:
+            status = await self._gs.get_city_states()
+            for _ in range(status.tokens_available):
+                target = pick_envoy(status)
+                if target is None:
+                    break
+                await self._gs.send_envoy(target)
+        if "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" in kinds:
             assignments = pick_policies(await self._gs.get_policies())
             if assignments:
                 await self._gs.set_policies(assignments)
