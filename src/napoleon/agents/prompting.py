@@ -44,6 +44,11 @@ Rules of the game:
   production cost; each city's price list is shown as "can buy" (the fake game allows one
   purchase per city per turn), and only affordable purchases are legal. Gold left unspent
   does nothing, but keep a small cushion.
+- Districts (campus, commercial hub, industrial zone, ...) take a tile. A district is
+  built with set_production plus an "at" tile, one of the few best tiles listed in the legal
+  actions; every other item has no "at". A campus beside mountains or jungle yields more
+  science. A district unlocks buildings: the library needs a campus, the market a
+  commercial hub. Without the district the building is not on offer.
 - Blockers must be resolved before end_turn is allowed: give idle units orders (fortify or
   skip), pick production for idle cities, pick research and civics when asked, and fill empty
   policy slots (policy_needed).
@@ -56,7 +61,8 @@ Rules of the game:
 There are exactly twelve actions, with exactly these fields:
 {"type":"move_unit","unit_id":<int>,"to":{"q":<int>,"r":<int>}}
 {"type":"unit_command","unit_id":<int>,"command":"fortify" | "skip" | "found_city"}
-{"type":"set_production","city_id":<int>,"item":"<item name>"}
+{"type":"set_production","city_id":<int>,"item":"<item name>","at":{"q":<int>,"r":<int>}}
+  (leave "at" out unless the item is a district)
 {"type":"improve_tile","unit_id":<int>,"improvement":"<improvement name>"}
 {"type":"remove_feature","unit_id":<int>}
 {"type":"set_policy","slot":<int>,"policy":"<policy name>"}
@@ -77,6 +83,9 @@ Strategy:
 - Builders are among the most valuable units: they raise tile yields with improvements, chop
   woods, rainforest and marsh for production (best when a city is building a settler or
   another big item), and unlock eurekas where the game has them. Keep one or two per city.
+- Build the district for your victory goal early: a campus first for science, then its
+  library, then a commercial hub and market. Cities without the district cannot build its
+  buildings.
 - Spend surplus gold: buy a settler while you are still founding cities, builders when you
   are short of them, a trader while routes are not full, then buildings. Keep a reserve of
   about fifty gold plus ten per city.
@@ -113,7 +122,7 @@ def _yields(y: Yields) -> str:
 
 
 def action_json(a: BaseModel) -> str:
-    return json.dumps(a.model_dump(mode="json"), separators=(",", ":"))
+    return json.dumps(a.model_dump(mode="json", exclude_none=True), separators=(",", ":"))
 
 
 def render_snapshot(
@@ -144,6 +153,7 @@ def render_snapshot(
             f"- city {c.id} {c.name} at ({c.coord.q},{c.coord.r}), pop {c.population}, "
             f"hp {c.hp}, building {build}, yields: {_yields(c.yields)}"
             + (", capital" if c.is_capital else "")
+            + (f", districts: {', '.join(c.districts)}" if c.districts else "")
             + (
                 ", can buy: " + ", ".join(f"{i} {g}g" for i, g in sorted(c.purchase_costs.items()))
                 if c.purchase_costs
