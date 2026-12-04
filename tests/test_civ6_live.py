@@ -258,3 +258,32 @@ def test_obsolete_policies_are_not_offered():
     src = LiveSource(GS(), NS(SENTINEL="DONE"))
     status = asyncio.run(src.get_policies())
     assert [p.policy_type for p in status.available_policies] == ["POLICY_LAND_SURVEYORS"]
+
+
+def test_policies_are_set_after_open_diplomacy_is_answered():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from napoleon.civ6.live import LiveSource
+
+    calls = []
+
+    class GS:
+        open = [NS(other_player_id=4)]
+
+        async def get_diplomacy_sessions(self):
+            return self.open
+
+        async def diplomacy_respond(self, pid, answer):
+            calls.append(("respond", pid))
+            self.open = []
+
+        async def get_pending_deals(self):
+            return []
+
+        async def set_policies(self, assignments):
+            calls.append(("set", assignments))
+            return "POLICIES_SET"
+
+    asyncio.run(LiveSource(GS(), NS(SENTINEL="DONE")).set_policies({1: "POLICY_X"}))
+    assert calls == [("respond", 4), ("set", {1: "POLICY_X"})]
