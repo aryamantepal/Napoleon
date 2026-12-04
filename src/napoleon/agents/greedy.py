@@ -1,4 +1,10 @@
-"""A fixed-rule player: settle, expand to a few cities, build up, research in order."""
+"""A fixed-rule player for a wide game: many cities, builders on every city, policy cards.
+
+It picks a victory goal (science by default) and leans research, civics and buildings
+toward it. The rest is the same in every game: settle about six cities early, keep one or
+two builders per city improving the best open tiles (and chopping features when a city is
+building something big), fill every policy slot, and keep a few warriors for barbarians.
+"""
 
 from __future__ import annotations
 
@@ -8,31 +14,100 @@ from napoleon.schema import (
     Action,
     Coord,
     EndTurn,
+    ImproveTile,
     MoveUnit,
+    RemoveFeature,
     SetCivic,
+    SetGovernment,
+    SetPolicy,
     SetProduction,
     SetResearch,
     Snapshot,
+    Tile,
     Unit,
     UnitCommand,
 )
 from napoleon.sites import GOOD_SITE, site_value, terrain_map
 
-BUILD_ORDER = ("monument", "granary", "library")
 BAD_SITES = {"ocean", "mountains"}
 REACH = 4  # how far a settler on poor land will walk to a good site
 PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
+BUILDERS_PER_CITY = 1.5
+WARRIORS_PER_TWO_CITIES = 1  # one guard per two cities, and at least one
+RETRY_JOBS_AFTER = 8  # turns before a builder tries a tile where it found nothing to do
+BIG_ITEM_COST = 50  # a city building something this dear is worth chopping for
+CHOPPABLE = {"woods", "forest", "rainforest", "jungle", "marsh"}
+FLAT = {"grassland", "grass", "plains", "tundra"}
+
+# Per victory goal: what to research and develop first, and what to build in cities.
+GOALS: dict[str, dict[str, tuple[str, ...]]] = {
+    "science": {
+        "tech": (
+            "pottery",
+            "mining",
+            "writing",
+            "masonry",
+            "currency",
+            "irrigation",
+            "bronze_working",
+            "mathematics",
+            "astronomy",
+            "construction",
+            "education",
+            "engineering",
+        ),
+        "civic": ("code_of_laws", "craftsmanship", "early_empire", "political_philosophy"),
+        "buildings": ("library", "granary", "monument"),
+    },
+    "culture": {
+        "tech": ("pottery", "mining", "writing", "currency", "masonry", "bronze_working"),
+        "civic": ("code_of_laws", "early_empire", "craftsmanship", "political_philosophy"),
+        "buildings": ("monument", "library", "granary"),
+    },
+}
+GOVERNMENT_RANK = ("classical_republic", "oligarchy", "monarchy", "chiefdom")
+# Policy value while expanding, and once the cities are founded. Higher goes in first.
+EXPANDING = {
+    "colonization": 10,
+    "urban_planning": 7,
+    "discipline": 4,
+    "tax_collection": 3,
+    "literacy": 5,
+    "diplomatic_service": 2,
+}
+SETTLED = {
+    "literacy": 10,
+    "urban_planning": 8,
+    "tax_collection": 6,
+    "diplomatic_service": 5,
+    "discipline": 3,
+    "colonization": 2,
+}
+# Improvement worth, best first; a resource improvement beats a plain mine or farm.
+IMPROVEMENT_VALUE = {
+    "plantation": 4,
+    "quarry": 4,
+    "camp": 4,
+    "mine": 3.5,
+    "pasture": 3.5,
+    "farm": 3,
+}
 
 
 class GreedyAgent:
     name = "greedy"
 
-    def __init__(self, max_cities: int = 4) -> None:
+    def __init__(self, max_cities: int = 6, goal: str = "science") -> None:
+        if goal not in GOALS:
+            raise ValueError(f"unknown goal {goal!r}; choose from {sorted(GOALS)}")
         self.max_cities = max_cities
+        self.goal = goal
         self._seen: dict[int, int] = {}  # settler id -> first turn seen
+        self._idle: dict[Coord, int] = {}  # tile -> turn a builder found nothing to do there
 
     def reset(self, seed: int) -> None:
         self._seen = {}
+        self._idle = {}
 
     def act(self, snap: Snapshot) -> Decision:
         legal = set(snap.legal_actions)
@@ -77,6 +152,20 @@ class GreedyAgent:
                     best = max(moves, key=lambda a: self._room(snap, a))
                     return Decision(best, f"settler {u.id} moves away from existing cities")
 
+        # Pending government and policy choices come before builders: they change what is worth
+        # building and cost nothing.
+        decision = self._government(snap, legal) or self._policies(snap, legal)
+        if decision:
+            return decision
+
+        waiting = {b.ref_id for b in snap.blockers if b.kind == "unit_needs_orders"}
+        claimed: set[Coord] = set()
+        for u in sorted((u for u in mine if u.type == "builder"), key=lambda u: u.id):
+            if u.id in waiting:
+                decision = self._builder(snap, legal, u, enemies, claimed)
+                if decision:
+                    return decision
+
         for b in snap.blockers:
             if b.kind == "unit_needs_orders":
                 fortify = UnitCommand(unit_id=b.ref_id, command="fortify")
@@ -87,11 +176,22 @@ class GreedyAgent:
                 assert b.ref_id is not None  # a missing city id would already fail in _production
                 return Decision(self._production(snap, b.ref_id, legal), "keep the city busy")
             if b.kind == "research_needed":
-                return Decision(SetResearch(tech=snap.tech.available[0]), "next tech in order")
+                tech = self._pick(snap.tech.available, GOALS[self.goal]["tech"])
+                return Decision(SetResearch(tech=tech), f"next tech toward {self.goal}")
             if b.kind == "civic_needed":
-                return Decision(SetCivic(civic=snap.civics.available[0]), "next civic in order")
+                civic = self._pick(snap.civics.available, GOALS[self.goal]["civic"])
+                return Decision(SetCivic(civic=civic), f"next civic toward {self.goal}")
 
+        decision = self._upgrade_policy(snap, legal)
+        if decision:
+            return decision
         return Decision(EndTurn(), "nothing left this turn")
+
+    @staticmethod
+    def _pick(available: tuple[str, ...], order: tuple[str, ...]) -> str:
+        return min(available, key=lambda n: order.index(n) if n in order else len(order))
+
+    # Settling ------------------------------------------------------------------------
 
     def _settle_here(self, snap: Snapshot, terrain: dict[Coord, str], u: Unit) -> bool:
         """Settle on good land, when out of patience, or when no good site is in reach."""
@@ -135,17 +235,150 @@ class GreedyAgent:
             return 0
         return min(distance(move.to, c.coord) for c in snap.cities)
 
+    # Builders ------------------------------------------------------------------------
+
+    def _builder(
+        self, snap: Snapshot, legal: set, u, enemies: set, claimed: set
+    ) -> Decision | None:
+        """Improve this tile, chop it for a city's big build, or walk to the next job."""
+        here = next((t for t in snap.tiles if t.coord == u.coord), None)
+        options = [a for a in snap.legal_actions if getattr(a, "unit_id", None) == u.id]
+        improve = [a for a in options if isinstance(a, ImproveTile)]
+        if improve:
+            best = max(improve, key=lambda a: IMPROVEMENT_VALUE.get(a.improvement, 1))
+            return Decision(best, f"builder {u.id} builds a {best.improvement} here")
+        chop = RemoveFeature(unit_id=u.id)
+        if chop in legal and self._chop_wanted(snap, u.coord):
+            feature = here.feature if here else "feature"
+            return Decision(chop, f"builder {u.id} clears {feature} for the city's big build")
+        if here is not None and self._job_value(snap, here) > 0:
+            self._idle[u.coord] = snap.turn  # a job here that the rules do not allow yet
+        moves = [a for a in options if isinstance(a, MoveUnit) and a.to not in enemies]
+        near_enemy = any(distance(u.coord, e) <= 2 for e in enemies)
+        if near_enemy and moves and snap.cities:
+            home = min((c.coord for c in snap.cities), key=lambda c: distance(c, u.coord))
+            best = min(moves, key=lambda a: (distance(a.to, home), a.to.q, a.to.r))
+            if distance(best.to, home) < distance(u.coord, home):
+                return Decision(best, f"builder {u.id} retreats from an enemy")
+        target = self._job(snap, u.coord, claimed)
+        if target is not None and moves:
+            claimed.add(target)
+            best = min(moves, key=lambda a: (distance(a.to, target), a.to.q, a.to.r))
+            if distance(best.to, target) < distance(u.coord, target):
+                return Decision(best, f"builder {u.id} heads for a job at {target}")
+        return None  # nothing to build: the unit gets a skip like any idle unit
+
+    def _chop_wanted(self, snap: Snapshot, at: Coord) -> bool:
+        """Chop when the nearest city is partway through something dear."""
+        if not snap.cities:
+            return False
+        city = min(snap.cities, key=lambda c: (distance(c.coord, at), c.id))
+        cost = city.production_cost or 0
+        return cost >= BIG_ITEM_COST and city.production_progress < cost
+
+    def _job_value(self, snap: Snapshot, tile: Tile) -> float:
+        """How worth a builder's visit an owned, unimproved tile is, from what the snapshot
+        shows. It is a guess: the legal actions say what the rules allow on arrival."""
+        if tile.owner != snap.player.id or tile.improvement or tile.terrain in BAD_SITES:
+            return 0.0
+        if any(c.coord == tile.coord for c in snap.cities):
+            return 0.0
+        if tile.resource:
+            return 4.0 if tile.feature is None or tile.feature not in CHOPPABLE else 3.0
+        if tile.feature:
+            if tile.feature in CHOPPABLE and self._chop_wanted(snap, tile.coord):
+                return 2.0
+            return 0.0
+        if tile.terrain.endswith("hills"):
+            return 3.5
+        return 3.0 if tile.terrain in FLAT else 0.0
+
+    def _job(self, snap: Snapshot, start: Coord, claimed: set) -> Coord | None:
+        """The best open tile near our cities, preferring valuable ones that are close."""
+        cities = [c.coord for c in snap.cities]
+        best: tuple[float, Coord] | None = None
+        for t in snap.tiles:
+            if t.coord in claimed or snap.turn - self._idle.get(t.coord, -99) < RETRY_JOBS_AFTER:
+                continue
+            value = self._job_value(snap, t)
+            if value <= 0 or min((distance(t.coord, c) for c in cities), default=9) > 3:
+                continue
+            score = value - 0.6 * distance(start, t.coord)
+            if best is None or (score, -t.coord.q, -t.coord.r) > (best[0], -best[1].q, -best[1].r):
+                best = (score, t.coord)
+        return best[1] if best else None
+
+    # Government and policies ---------------------------------------------------------
+
+    def _government(self, snap: Snapshot, legal: set) -> Decision | None:
+        """Answer a government-change blocker: take the best government on offer."""
+        keep = SetGovernment(government=snap.government.current or "")
+        if keep not in legal:
+            return None
+        options = [a for a in snap.legal_actions if isinstance(a, SetGovernment)]
+        best = min(options, key=lambda a: self._gov_rank(a.government))
+        return Decision(best, f"take {best.government}: the best government on offer")
+
+    @staticmethod
+    def _gov_rank(name: str) -> int:
+        return GOVERNMENT_RANK.index(name) if name in GOVERNMENT_RANK else len(GOVERNMENT_RANK)
+
+    def _expanding(self, snap: Snapshot) -> bool:
+        settlers = sum(1 for u in snap.units if u.owner == snap.player.id and u.type == "settler")
+        return len(snap.cities) + settlers < self.max_cities and bool(self._sites(snap))
+
+    def _value(self, snap: Snapshot, policy: str) -> int:
+        return (EXPANDING if self._expanding(snap) else SETTLED).get(policy, 1)
+
+    def _policies(self, snap: Snapshot, legal: set) -> Decision | None:
+        """Fill an empty slot with the policy worth most right now."""
+        empty = {s.index for s in snap.government.slots if s.policy is None}
+        fills = [a for a in snap.legal_actions if isinstance(a, SetPolicy) and a.slot in empty]
+        if not fills:
+            return None
+        best = max(fills, key=lambda a: (self._value(snap, a.policy), -a.slot))
+        mode = "expansion" if self._expanding(snap) else "science and economy"
+        return Decision(best, f"slot {best.slot} gets {best.policy} for {mode}")
+
+    def _upgrade_policy(self, snap: Snapshot, legal: set) -> Decision | None:
+        """Swap in a better card once one is unlocked, like literacy once the cities are founded."""
+        held = {s.index: s.policy for s in snap.government.slots}
+        best = None
+        for a in snap.legal_actions:
+            if not isinstance(a, SetPolicy) or held.get(a.slot) is None:
+                continue
+            gain = self._value(snap, a.policy) - self._value(snap, held[a.slot])
+            if gain > 0 and (best is None or gain > best[0]):
+                best = (gain, a)
+        if best is None:
+            return None
+        a = best[1]
+        return Decision(a, f"swap {held[a.slot]} for {a.policy}: worth more now")
+
+    # Production ----------------------------------------------------------------------
+
+    def _jobs_left(self, snap: Snapshot) -> int:
+        return sum(
+            1
+            for t in snap.tiles
+            if self._job_value(snap, t) >= 3
+            and snap.turn - self._idle.get(t.coord, -99) >= RETRY_JOBS_AFTER
+        )
+
     def _production(self, snap: Snapshot, city_id: int, legal: set[Action]) -> SetProduction:
         city = next(c for c in snap.cities if c.id == city_id)
         mine = [u for u in snap.units if u.owner == snap.player.id]
-        settlers = sum(1 for u in mine if u.type == "settler")
         warriors = sum(1 for u in mine if u.type == "warrior")
+        builders = sum(1 for u in mine if u.type == "builder")
+        guards = max(1, len(snap.cities) * WARRIORS_PER_TWO_CITIES // 2)
         wanted = []
-        if len(snap.cities) + settlers < self.max_cities and city.population >= 2:
+        if warriors < guards:
+            wanted.append("warrior")
+        if self._expanding(snap) and city.population >= 2:
             wanted.append("settler")
-        if warriors < len(snap.cities):
-            wanted.insert(0, "warrior")
-        wanted += [*BUILD_ORDER, "warrior"]
+        if builders < min(BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1):
+            wanted.append("builder")
+        wanted += [*GOALS[self.goal]["buildings"], "builder", "warrior"]
         for item in wanted:
             action = SetProduction(city_id=city_id, item=item)
             if action in legal:
