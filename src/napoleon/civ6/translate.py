@@ -10,7 +10,9 @@ Known gaps, to close against the live game:
 - Foreign units come from tile reads, which give a label such as ``Barbarian WARRIOR``
   but no id or owner. They get a negative id from their plot, and owner 63 (Civ VI's
   barbarian player) for barbarians or -1 otherwise.
-- Districts need a placement tile, so they are left out of ``SetProduction``.
+- A district is offered (``SetProduction.at``) only for a city with no production, at the
+  best few tiles civ6-mcp's district advisor returns; the backend reads them. Unverified on
+  the base game: a failed read leaves districts out.
 - Completed techs and civics are counted by civ6-mcp but not listed, so
   ``ResearchState.completed`` is empty.
 """
@@ -58,6 +60,7 @@ DEFAULT_MAX_TURNS = 500
 IMPASSABLE_FOR_LAND = ("ocean", "coast")
 PRODUCIBLE = ("UNIT", "BUILDING")
 REMOVABLE_FEATURES = ("forest", "jungle", "marsh")
+DISTRICT_OFFERS = 3  # placements offered per district and city
 
 
 @dataclass
@@ -76,6 +79,8 @@ class RawState:
     governments: list[tuple[str, bool]] = field(default_factory=list)  # (type, is_current)
     trade: Any | None = None  # civ6-mcp's TradeRouteStatus
     trade_destinations: dict[int, list[Any]] = field(default_factory=dict)  # unit_id -> options
+    # city id -> district short name -> civ6-mcp DistrictPlacement list (best first)
+    placements: dict[int, dict[str, list[Any]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -94,6 +99,8 @@ class Lookup:
     trade_targets: dict[tuple[int, int], tuple[int, int]] = field(default_factory=dict)
     # (city id, short item name) -> (category, type name) of an item the city can buy with gold
     purchases: dict[tuple[int, str], tuple[str, str]] = field(default_factory=dict)
+    # (city id, short district name) -> (category, type name) of a district with placements
+    districts: dict[tuple[int, str], tuple[str, str]] = field(default_factory=dict)
 
 
 def coord(obj: Any) -> Coord:
@@ -144,6 +151,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             resource=short(t.resource),
             river=bool(getattr(t, "is_river", False)),
             improvement=short(getattr(t, "improvement", None)),
+            district=short(getattr(t, "district", None)),
             owner=_owner(t.owner_id),
             visible=visible,
         )
@@ -196,6 +204,11 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             ),
             food_stored=getattr(c, "food_stored", 0.0),
             production=short(getattr(c, "currently_building", None)),
+            districts=tuple(
+                d
+                for d in (short(x) for x in (getattr(c, "districts", None) or []))
+                if d and d != "city_center"
+            ),
             is_capital="BUILDING_PALACE" in (getattr(c, "buildings", None) or []),
             purchase_costs=costs.get(c.city_id, {}),
         )
@@ -240,6 +253,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             if o.category in PRODUCIBLE and name and not getattr(o, "is_repair", False):
                 look.production[(city_id, name)] = (o.category, o.item_name)
 
+    _district_lookup(raw, look)
     government = _government(raw, look)
     policy_moves = _policy_actions(government, look)
     empty = {s.index for s in government.slots if s.policy is None}
@@ -266,6 +280,30 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
         done=done,
     )
     return snap, look
+
+
+def _district_lookup(raw: RawState, look: Lookup) -> None:
+    """Remember the type of each district a city has placements for."""
+    for city_id, by_name in raw.placements.items():
+        for o in raw.production.get(city_id, ()):
+            name = short(o.item_name)
+            if o.category == "DISTRICT" and name in by_name and by_name[name]:
+                look.districts[(city_id, name)] = (o.category, o.item_name)
+
+
+def _district_actions(raw: RawState, look: Lookup) -> list[SetProduction]:
+    """One ``SetProduction`` per top placement, best adjacency first."""
+    out = []
+    for city_id, name in sorted(look.districts):
+        best = sorted(
+            raw.placements[city_id][name],
+            key=lambda p: (-int(getattr(p, "total_adjacency", 0)), p.x, p.y),
+        )
+        out += [
+            SetProduction(city_id=city_id, item=name, at=offset_to_axial(p.x, p.y))
+            for p in best[:DISTRICT_OFFERS]
+        ]
+    return out
 
 
 def _purchase_costs(raw: RawState, look: Lookup) -> dict[int, dict[str, int]]:
@@ -464,6 +502,7 @@ def _legal(
                 acts.append(RemoveFeature(unit_id=u.id))
     for city_id, name in sorted(look.production):
         acts.append(SetProduction(city_id=city_id, item=name))
+    acts += _district_actions(raw, look)
     gold = raw.overview.gold if raw.overview is not None else 0
     for c in cities:
         acts += [

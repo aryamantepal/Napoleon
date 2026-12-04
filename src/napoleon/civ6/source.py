@@ -4,6 +4,10 @@ The read and action methods have the names and arguments of civ6-mcp's ``GameSta
 so a ``GameState`` covers most of this as is. Results are civ6-mcp's dataclasses, read
 by attribute, so the tests can stand in plain objects with the same fields.
 
+Districts take a tile. ``get_district_advisor(city_id, district_type)`` lists the valid
+tiles (``x``, ``y``, ``total_adjacency``, best first) or returns an error string, and
+``set_city_production`` takes ``target_x`` and ``target_y`` for a district.
+
 ``list_city_production`` options carry ``gold_cost`` (-1 when not for sale), which is where
 purchase prices come from, and ``purchase_item`` buys one.
 
@@ -42,6 +46,10 @@ class Civ6Source(Protocol):
         """Cities a trader standing in a city can route to: offset ``x`` and ``y``."""
         ...
 
+    async def get_district_advisor(self, city_id: int, district_type: str) -> list[Any] | str:
+        """Valid placement tiles for a district, or an error string (``ERR:...``)."""
+        ...
+
     async def get_policies(self) -> Any:
         """Government status: ``government_type``, ``slots`` and ``available_policies``."""
         ...
@@ -70,7 +78,14 @@ class Civ6Source(Protocol):
     async def found_city(self, unit_index: int) -> str: ...
     async def fortify_unit(self, unit_index: int) -> str: ...
     async def skip_unit(self, unit_index: int) -> str: ...
-    async def set_city_production(self, city_id: int, item_type: str, item_name: str) -> str: ...
+    async def set_city_production(
+        self,
+        city_id: int,
+        item_type: str,
+        item_name: str,
+        target_x: int | None = None,
+        target_y: int | None = None,
+    ) -> str: ...
     async def set_research(self, tech_name: str) -> str: ...
     async def set_civic(self, civic_name: str) -> str: ...
     async def improve_tile(self, unit_index: int, improvement_name: str) -> str: ...
