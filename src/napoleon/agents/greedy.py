@@ -187,7 +187,13 @@ class GreedyAgent:
         self._turn = snap.turn
         failed = {a for t, a in self._failed if t == snap.turn}
         if failed:  # don't ask again for what the game refused this turn
-            legal = tuple(a for a in snap.legal_actions if a not in failed)
+            # A refused policy means the policy screen is closed this turn: try no other.
+            no_policy = any(isinstance(a, SetPolicy) for a in failed)
+            legal = tuple(
+                a
+                for a in snap.legal_actions
+                if a not in failed and not (no_policy and isinstance(a, SetPolicy))
+            )
             snap = snap.model_copy(update={"legal_actions": legal})
         decision = self._choose(snap)
         a = decision.action
