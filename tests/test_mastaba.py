@@ -6,6 +6,7 @@ from stubs import chat_server
 
 from napoleon.agents import AGENTS, LLM_AGENTS, GreedyAgent, MastabaAgent
 from napoleon.agents.factory import make_agent
+from napoleon.agents.greedy import UNIT_ITEMS
 from napoleon.agents.mastaba import Choice, Plan, parse_choices, parse_plan
 from napoleon.cli import main
 from napoleon.env import CivEnv
@@ -238,24 +239,42 @@ def test_illegal_answers_fall_back_to_greedy(tmp_path):
 
 
 def test_a_changed_pick_replaces_greedys_step(tmp_path):
-    second: dict[str, str] = {}
+    second: dict[tuple[int, str], str] = {}  # (turn, key) -> option 1
 
     def second_option(key, prompt):
         if not key.startswith("c"):
             return 0
         block = prompt.split(f"[{key}]", 1)[1]
-        second[key] = re.search(r"^  1 (\S+)", block, re.MULTILINE)[1]
+        turn = int(re.match(r"Turn (\d+)", prompt)[1])
+        second[turn, key] = re.search(r"^  1 (\S+)", block, re.MULTILINE)[1]
         return 1
 
-    run = play(tmp_path, MastabaAgent(ScriptedClient(Stub(pick=second_option))), "changed")
+    # Cities choose among buildings only once greedy wants no unit from them: late on.
+    agent = MastabaAgent(ScriptedClient(Stub(pick=second_option)))
+    run = play(tmp_path, agent, "changed", turns=100)
     played = [
         s
         for s in run.steps
         if isinstance(s.action, SetProduction) and "worker]" in (s.reasoning or "")
     ]
     assert played and all(s.result.ok for s in played)
-    assert all(s.action.item == second[f"c{s.action.city_id}"] for s in played)
-    assert actions(run) != actions(play(tmp_path, GreedyAgent(), "greedy"))
+    assert all(s.action.item == second[s.turn, f"c{s.action.city_id}"] for s in played)
+    assert actions(run) != actions(play(tmp_path, GreedyAgent(), "greedy", turns=100))
+
+
+def test_workers_choose_among_greedys_own_top_picks(tmp_path):
+    blocks: list[tuple[str, list[str]]] = []
+
+    def record(key, prompt):
+        block = prompt.split(f"[{key}]", 1)[1].split("\n[", 1)[0].split("\n\n", 1)[0]
+        blocks.append((key, re.findall(r"^  \d+ (\S+)", block, re.MULTILINE)))
+        return 0
+
+    play(tmp_path, MastabaAgent(ScriptedClient(Stub(pick=record))), "ranked", turns=100)
+    ranked = [(k, opts) for k, opts in blocks if k[0] in "cu"]
+    assert ranked and all(2 <= len(opts) <= 3 for _, opts in ranked)
+    production = [opts for k, opts in ranked if k[0] == "c"]
+    assert production and not any(UNIT_ITEMS & set(opts) for opts in production)
 
 
 def test_batching_cuts_the_call_count(tmp_path):
@@ -289,10 +308,10 @@ def test_turn_events_log_llm_use_and_plans(tmp_path):
 
 
 def test_the_token_cap_holds_every_turn(tmp_path):
-    agent = MastabaAgent(ScriptedClient(Stub()), turn_tokens=350, max_tokens=50)
+    agent = MastabaAgent(ScriptedClient(Stub()), turn_tokens=280, max_tokens=50)
     run = play(tmp_path, agent, "capped")
     turns = events(run, "mastaba_turn")
-    assert all(e["input_tokens"] + e["output_tokens"] <= 350 for e in turns)
+    assert all(e["input_tokens"] + e["output_tokens"] <= 280 for e in turns)
     assert sum(e["trimmed"] for e in turns) > 0  # decisions left to greedy to fit
     assert events(run, "mastaba_plan") == []  # the advisor's prompt never fits
     assert sum(e["calls"] for e in turns) > 0

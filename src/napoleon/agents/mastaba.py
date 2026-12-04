@@ -8,9 +8,12 @@ an advisor over many small workers so that one model can run a whole empire.
   expand / build / defend priorities, and research, civic and build targets. The plan is kept
   until the next call.
 - Workers pick actions: one per city (production and purchases) and one per unit group
-  (settlers, builders, military, traders). Each decision lists that entity's legal actions by
-  number, with the greedy agent's pick first and marked as the default. With ``batch`` on (the
-  default) every worker of a turn shares one LLM call.
+  (settlers, builders, military, traders). Each decision offers, by number, the greedy agent's
+  own top three picks for that city or unit, its first pick marked as the default; a city whose
+  greedy pick is a unit (a guard, settler or builder it needs) chooses only among buildings and
+  districts, and not at all while it needs the unit. Offering every legal action let a small
+  model's changes cost a fifth of greedy's score. With ``batch`` on (the default) every worker
+  of a turn shares one LLM call.
 - ``GreedyAgent`` drives every step: it proposes, and when the worker for that city or unit
   changed greedy's pick the worker's pick is played instead. Greedy plays on for what the
   workers left unanswered or answered with an action not on their list, for a pick the game no
@@ -30,7 +33,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -39,6 +42,7 @@ from napoleon.agents.greedy import (
     GOALS,
     RESERVE_BASE,
     RESERVE_PER_CITY,
+    UNIT_ITEMS,
     GreedyAgent,
     hostile,
 )
@@ -69,6 +73,7 @@ PRIORITIES = ("expand", "build", "defend")
 MIN_CITIES, MAX_CITIES = 3, 12  # the plan's city count is clamped to this range
 MAX_TARGETS = 6  # research, civic and build targets kept from a plan
 MAX_OPTIONS = 10  # options shown per decision, the default always among them
+TOP_PICKS = 3  # greedy's own top picks offered for a unit or a city's production
 MAX_LLM_ERRORS = 3  # failed calls in a row before the error stops the run
 GROUPS = {"settler": "settlers", "builder": "builders", "trader": "traders"}
 # Decision kinds, in the order the token cap keeps them: the first survive a trim.
@@ -571,10 +576,9 @@ class MastabaAgent:
             unit = next((u for u in snap.units if u.id == ref), None)
             if unit is None or not options:
                 return None
-            default = self._greedy_default(snap, options, block)
-            if default is None:
-                default = UnitCommand(unit_id=ref, command="skip")
-            ranked = _first(default, sorted(options, key=lambda a: isinstance(a, MoveUnit)))
+            ranked = self._greedy_ranked(snap, options, block)
+            if len(ranked) < 2:
+                return None  # nothing to choose: greedy plays it
             group = GROUPS.get(unit.type, "military")
             title = (
                 f"{unit.type} {unit.id} at ({unit.coord.q},{unit.coord.r}) "
@@ -592,19 +596,51 @@ class MastabaAgent:
             block = [
                 b for b in snap.blockers if b.kind == "city_needs_production" and b.ref_id == ref
             ]
-            if not options:
+            default = self._greedy_default(snap, options, block)
+            if default is None or default.item in UNIT_ITEMS:
+                return None  # a unit greedy needs now (guard, settler, builder): no choice
+            buildings = [a for a in options if a.item not in UNIT_ITEMS]
+            ranked = self._greedy_ranked(snap, buildings, block, same_item=True)
+            if len(ranked) < 2:
                 return None
-            default = self._greedy_default(snap, options, block) or options[0]
-            wanted = [a for name in self.plan.build for a in options if a.item == name]
-            ranked = _first(default, _one_per_item(wanted + options))
             title = f"production for {_city_text(city)}; it is building nothing"
-            return _make(key, "production", f"city {ref}", title, ranked, snap)
+            choice = _make(key, "production", f"city {ref}", title, ranked, snap)
+            planned = [
+                f"{label} (in the plan)" if a.item in self.plan.build else label
+                for a, label in zip(choice.options, choice.labels, strict=True)
+            ]
+            return replace(choice, labels=tuple(planned))
         options = [a for a in snap.legal_actions if isinstance(a, Purchase) and a.city_id == ref]
         default = self._greedy_default(snap, options, [])
         ranked = _first(default, [None, *options])
         spare = max(0, round(snap.player.gold - _reserve(snap)))
         title = f"buy with gold in {_city_text(city)}; {spare} gold to spare"
         return _make(key, "purchase", f"city {ref}", title, ranked, snap)
+
+    def _greedy_ranked(
+        self,
+        snap: Snapshot,
+        options: list[Action],
+        blockers: list[Blocker],
+        *,
+        same_item: bool = False,
+    ) -> list[Action]:
+        """Greedy's first ``TOP_PICKS`` choices among ``options``: its pick, then its pick
+        with that one taken away, and so on. With ``same_item``, taking a production pick
+        away takes away its item at every tile."""
+        ranked: list[Action] = []
+        rest = list(options)
+        while rest and len(ranked) < TOP_PICKS:
+            pick = self._greedy_default(snap, rest, blockers)
+            if pick is None:
+                break
+            ranked.append(pick)
+            rest = [
+                a
+                for a in rest
+                if a != pick and not (same_item and getattr(a, "item", None) == pick.item)
+            ]
+        return ranked
 
     def _greedy_default(
         self, snap: Snapshot, options: list[Action], blockers: list[Blocker]
@@ -866,17 +902,6 @@ def _still_open(key: str, snap: Snapshot) -> bool:
 
 def _first(default, options: list) -> list:
     return [default, *(a for a in options if a != default)]
-
-
-def _one_per_item(options: list[SetProduction]) -> list[SetProduction]:
-    """A district can be offered at several tiles; keep the first tile of each item."""
-    seen: set[str] = set()
-    out = []
-    for a in options:
-        if a.item not in seen:
-            seen.add(a.item)
-            out.append(a)
-    return out
 
 
 def _by_worker(choices: list[Choice]) -> list[list[Choice]]:
