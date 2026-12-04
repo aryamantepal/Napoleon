@@ -24,6 +24,14 @@ TERRAIN_VALUE = {
     "mountains": 0.0,
 }
 UNKNOWN_VALUE = 1.0
+WATER = {"ocean", "coast", "lake"}
+
+
+def can_settle(terrain: str) -> bool:
+    """Land a city can stand on: not water and not a mountain (civ6 names them ``*_mountain``)."""
+    return terrain not in WATER and "mountain" not in terrain
+
+
 MAX_VALUE = 4.0
 GOOD_SITE = 2.5  # a grassland or plains centre with ordinary land around it
 
