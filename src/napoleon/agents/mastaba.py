@@ -9,11 +9,11 @@ an advisor over many small workers so that one model can run a whole empire.
   until the next call.
 - Workers pick actions: one per city (production and purchases) and one per unit group
   (settlers, builders, military, traders). Each decision offers, by number, the greedy agent's
-  own top three picks for that city or unit, its first pick marked as the default; a city whose
-  greedy pick is a unit (a guard, settler or builder it needs) chooses only among buildings and
-  districts, and not at all while it needs the unit. Offering every legal action let a small
-  model's changes cost a fifth of greedy's score. With ``batch`` on (the default) every worker
-  of a turn shares one LLM call.
+  own top picks for that city or unit, at most three and one per intent (one move, one tile
+  per district), its first pick marked as the default. A city whose greedy pick is a unit (a
+  guard, settler or builder it needs) is not asked; otherwise it chooses among buildings and
+  districts. Offering every legal action let a small model's changes cost a fifth of greedy's
+  score. With ``batch`` on (the default) every worker of a turn shares one LLM call.
 - ``GreedyAgent`` drives every step: it proposes, and when the worker for that city or unit
   changed greedy's pick the worker's pick is played instead. Greedy plays on for what the
   workers left unanswered or answered with an action not on their list, for a pick the game no
@@ -600,7 +600,7 @@ class MastabaAgent:
             if default is None or default.item in UNIT_ITEMS:
                 return None  # a unit greedy needs now (guard, settler, builder): no choice
             buildings = [a for a in options if a.item not in UNIT_ITEMS]
-            ranked = self._greedy_ranked(snap, buildings, block, same_item=True)
+            ranked = self._greedy_ranked(snap, buildings, block)
             if len(ranked) < 2:
                 return None
             title = f"production for {_city_text(city)}; it is building nothing"
@@ -622,14 +622,12 @@ class MastabaAgent:
         snap: Snapshot,
         options: list[Action],
         blockers: list[Blocker],
-        *,
-        same_item: bool = False,
     ) -> list[Action]:
-        """Greedy's first ``TOP_PICKS`` choices among ``options``: its pick, then its pick
-        with that one taken away, and so on. With ``same_item``, taking a production pick
-        away takes away its item at every tile. Skip and fortify are offered only as greedy's
-        first pick: as a fallback they leave a unit idle, and a small model picks them
-        often."""
+        """Greedy's first ``TOP_PICKS`` choices among ``options``, one per intent: its pick,
+        then its pick with that intent taken away, and so on. A production item is one
+        intent at every tile, and so is moving a unit: greedy's second-best step is the same
+        errand by a worse path. Skip and fortify are offered only as greedy's first pick: as
+        a fallback they leave a unit idle, and a small model picks them often."""
         ranked: list[Action] = []
         rest = list(options)
         while rest and len(ranked) < TOP_PICKS:
@@ -637,13 +635,7 @@ class MastabaAgent:
             if pick is None or (ranked and _idle(pick)):
                 break
             ranked.append(pick)
-            rest = [
-                a
-                for a in rest
-                if a != pick
-                and not _idle(a)
-                and not (same_item and getattr(a, "item", None) == pick.item)
-            ]
+            rest = [a for a in rest if _intent(a) != _intent(pick) and not _idle(a)]
         return ranked
 
     def _greedy_default(
@@ -902,6 +894,15 @@ def _still_open(key: str, snap: Snapshot) -> bool:
         return True
     wanted = "city_needs_production" if kind == "c" else "unit_needs_orders"
     return any(b.kind == wanted and b.ref_id == ref for b in snap.blockers)
+
+
+def _intent(a: Action) -> object:
+    match a:
+        case SetProduction(item=item):
+            return item
+        case MoveUnit():
+            return "move"
+    return a
 
 
 def _idle(a: Action) -> bool:
