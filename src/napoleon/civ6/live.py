@@ -189,6 +189,17 @@ ADVISOR_OK_LUA = (
 )
 
 
+OBSOLETE_POLICIES_LUA = """
+local c = Players[Game.GetLocalPlayer()]:GetCulture()
+for p in GameInfo.Policies() do
+    if c:IsPolicyUnlocked(p.Index) and c.IsPolicyObsolete and c:IsPolicyObsolete(p.Index) then
+        print("OBSOLETE|" .. p.PolicyType)
+    end
+end
+print("{sentinel}")
+"""
+
+
 class LiveSource:
     """civ6-mcp's ``GameState`` plus the two reads ``Civ6Source`` adds."""
 
@@ -284,7 +295,7 @@ class LiveSource:
                     break
                 await self._gs.send_envoy(target)
         if "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" in kinds:
-            assignments = pick_policies(await self._gs.get_policies())
+            assignments = pick_policies(await self.get_policies())
             if assignments:
                 await self._gs.set_policies(assignments)
         try:
@@ -328,6 +339,24 @@ class LiveSource:
         lines = await self._gs.conn.execute_write(self._lq.build_end_turn_blocking_query())
         blockers: list[tuple[str, str]] = self._lq.parse_end_turn_blocking(lines)
         return blockers
+
+    async def get_policies(self) -> Any:
+        """civ6-mcp's policy status without obsolete policies.
+
+        civ6-mcp lists every unlocked policy, including ones a later civic made obsolete;
+        the game refuses those without an error (SILENT_FAILURE), which left a slot empty
+        and the turn blocked on "Fill Policy Slot".
+        """
+        status = await self._gs.get_policies()
+        lines = await self._gs.conn.execute_write(
+            OBSOLETE_POLICIES_LUA.replace("{sentinel}", self._lq.SENTINEL)
+        )
+        obsolete = {line.split("|")[1] for line in lines if line.startswith("OBSOLETE|")}
+        if obsolete:
+            status.available_policies = [
+                p for p in status.available_policies if p.policy_type not in obsolete
+            ]
+        return status
 
     async def ready_unit_ids(self) -> list[int]:
         lines: list[str] = await self._gs.conn.execute_write(

@@ -231,3 +231,30 @@ def test_pick_envoy_piles_onto_the_favourite():
     status = SimpleNamespace(city_states=[a, b])
     assert [pick_envoy(status), pick_envoy(status)] == [12, 12]
     assert pick_envoy(SimpleNamespace(city_states=[])) is None
+
+
+def test_obsolete_policies_are_not_offered():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from napoleon.civ6.live import LiveSource
+
+    class Conn:
+        async def execute_write(self, code):
+            return ["OBSOLETE|POLICY_GOD_KING", "DONE"]
+
+    class GS:
+        conn = Conn()
+
+        async def get_policies(self):
+            return NS(
+                slots=[],
+                available_policies=[
+                    NS(policy_type="POLICY_GOD_KING"),
+                    NS(policy_type="POLICY_LAND_SURVEYORS"),
+                ],
+            )
+
+    src = LiveSource(GS(), NS(SENTINEL="DONE"))
+    status = asyncio.run(src.get_policies())
+    assert [p.policy_type for p in status.available_policies] == ["POLICY_LAND_SURVEYORS"]
