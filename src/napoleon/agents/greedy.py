@@ -39,6 +39,8 @@ from napoleon.sites import GOOD_SITE, can_settle, land_steps, site_value, terrai
 
 REACH = 4  # how far a settler on poor land will walk to a good site
 PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
+# A refusal names a city we can't see within 3 tiles of the spot; keep this far from it.
+REFUSED_RADIUS = 4
 SPACING = 4  # Civ VI refuses a city within 3 tiles of another, so sites keep 4 apart
 BUILDERS_PER_CITY = 1.5
 WARRIORS_PER_TWO_CITIES = 1  # one guard per two cities, and at least one
@@ -107,6 +109,26 @@ IMPROVEMENT_VALUE = {
 }
 
 
+# Production items that are units (fake and civ6 names); everything else is a building.
+UNIT_ITEMS = {
+    "settler",
+    "builder",
+    "trader",
+    "warrior",
+    "scout",
+    "slinger",
+    "archer",
+    "spearman",
+    "horseman",
+    "heavy_chariot",
+    "galley",
+    "quadrireme",
+    "battering_ram",
+    "siege_tower",
+    "catapult",
+    "swordsman",
+    "aztec_eagle_warrior",
+}
 CIVILIAN_TYPES = {"settler", "builder", "trader", "missionary", "apostle", "inquisitor"}
 UNKNOWN_OWNER = -1  # civ6: a foreign civ's unit seen without its owner (at peace unless at war)
 
@@ -334,7 +356,7 @@ class GreedyAgent:
             if can_settle(t.terrain)
             and t.owner is None
             and all(distance(t.coord, c.coord) >= SPACING for c in snap.cities)
-            and all(distance(t.coord, r) > 2 for r in self._refused)
+            and all(distance(t.coord, r) > REFUSED_RADIUS for r in self._refused)
             and all(distance(t.coord, f) >= 4 for f in foreign)
         ]
         return sites
@@ -572,7 +594,15 @@ class GreedyAgent:
             wanted.append("trader")
         if builders < min(BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1):
             wanted.append("builder")
-        wanted += [*GOALS[self.goal]["buildings"], "builder", "warrior"]
+        wanted += GOALS[self.goal]["buildings"]
+        # Then any other building or wonder before more units: an idle city that keeps
+        # turning out builders ends up with more builders than jobs.
+        wanted += sorted(
+            a.item
+            for a in snap.legal_actions
+            if isinstance(a, SetProduction) and a.city_id == city_id and a.item not in UNIT_ITEMS
+        )
+        wanted += ["builder", "warrior"]
         for item in wanted:
             action = SetProduction(city_id=city_id, item=item)
             if action in legal:
