@@ -6,10 +6,14 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from napoleon.agents.base import Agent
+from napoleon.agents.base import Agent, Decision
 from napoleon.env import CivEnv
 from napoleon.metrics import RunMetrics, compute_metrics
 from napoleon.recording import Recorder, Run, RunFooter, RunHeader, StepRecord, load_run
+from napoleon.schema import EndTurn
+
+# After this many refusals of the same action in a row, the runner ends the turn for the agent.
+STUCK_LIMIT = 5
 
 
 def run_game(
@@ -21,8 +25,13 @@ def run_game(
     scenario: str = "default",
     seed: int = 0,
     max_steps: int = 100_000,
+    stuck_limit: int | None = None,
 ) -> RunMetrics:
-    """Run until the game ends or ``max_steps`` is hit. The run file is written either way."""
+    """Run until the game ends or ``max_steps`` is hit. The run file is written either way.
+
+    An agent that sends the same refused action ``stuck_limit`` times in a row gets an
+    ``end_turn`` sent in its place, so one agent bug can't burn every step of a long run.
+    """
     agent.reset(seed)
     attach = getattr(agent, "attach_run", None)
     if attach is not None:
@@ -36,12 +45,18 @@ def run_game(
     reason = "done"
     records: list[StepRecord] = []
     overhead = None
+    last_failed, repeats = None, 0
     with Recorder(out, header) as rec:
         for _ in range(max_steps):
             if snap.done:
                 break
             start = time.perf_counter()
             decision = agent.act(snap)
+            if stuck_limit and repeats >= stuck_limit and decision.action == last_failed:
+                decision = Decision(
+                    EndTurn(), f"runner: same action refused {repeats} times; ending turn"
+                )
+                repeats = 0
             nxt, result = env.step(decision.action)
             elapsed = (time.perf_counter() - start) * 1000
             records.append(
@@ -55,6 +70,12 @@ def run_game(
                     decision.events,
                 )
             )
+            if result.ok:
+                last_failed, repeats = None, 0
+            elif decision.action == last_failed:
+                repeats += 1
+            else:
+                last_failed, repeats = decision.action, 1
             if observe is not None:
                 observe(decision, result, nxt)
             snap = nxt
