@@ -98,3 +98,18 @@ def test_land_steps_go_around_water():
     steps = land_steps(snap, Coord(q=0, r=0))
     assert Coord(q=1, r=0) not in steps
     assert steps[Coord(q=2, r=0)] == 3  # (0,0) -> (1,-1) -> (2,-1) -> (2,0)
+
+
+def test_greedy_does_not_resend_a_move_that_went_nowhere():
+    from napoleon.agents.greedy import GreedyAgent
+    from napoleon.env import CivEnv
+    from napoleon.fake.game import FakeCivGame
+    from napoleon.schema import MoveUnit
+
+    snap = CivEnv(FakeCivGame()).reset("default", 0)
+    agent = GreedyAgent()
+    agent.reset(0)
+    first = agent.act(snap).action
+    if isinstance(first, MoveUnit):
+        again = agent.act(snap).action  # the same snapshot: the move did nothing
+        assert again != first and again.command == "skip"

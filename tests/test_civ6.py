@@ -357,3 +357,11 @@ def test_attach_plays_on_without_loading_a_save():
     backend.reset("default", 0)
     assert loads == []
     assert backend.snapshot().turn >= 1
+
+
+def test_a_move_that_went_nowhere_is_a_failed_step():
+    from napoleon.civ6.backend import _stuck_move
+
+    assert _stuck_move("MOVING_TO|44,24|from:43,24|now_at:43,24|BLOCKED (tile appears passable)")
+    assert not _stuck_move("MOVING_TO|44,24|from:42,24|now_at:43,24|BLOCKED")
+    assert not _stuck_move("MOVED|44,24")

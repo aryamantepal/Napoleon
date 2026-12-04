@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Mapping
 from typing import Any, TypeVar
 
@@ -122,7 +123,7 @@ class Civ6Backend:
             result = self.run(self._dispatch(action))
         finally:
             self._snap = None
-        if is_error(result) or "SILENT_FAILURE" in result:
+        if is_error(result) or "SILENT_FAILURE" in result or _stuck_move(result):
             return StepResult(ok=False, error=_clip(result))
         after = self.snapshot()
         return StepResult(
@@ -248,6 +249,12 @@ class Civ6Backend:
             case EndTurn():
                 return await s.end_turn()
         raise TypeError(f"unsupported action {action!r}")
+
+
+def _stuck_move(result: str) -> bool:
+    """civ6-mcp's move reply when the unit went nowhere: ``...from:X,Y|now_at:X,Y|BLOCKED``."""
+    m = re.search(r"from:(-?\d+,-?\d+)\|now_at:(-?\d+,-?\d+)\|BLOCKED", result)
+    return bool(m) and m[1] == m[2]
 
 
 def _clip(text: str) -> str:

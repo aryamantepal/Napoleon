@@ -108,13 +108,37 @@ class GreedyAgent:
         self._seen: dict[int, int] = {}  # settler id -> first turn seen
         self._idle: dict[Coord, int] = {}  # tile -> turn a builder found nothing to do there
         self._tried: set[tuple[int, Coord]] = set()  # (settler, tile) where found_city was sent
+        self._sent: set[tuple] = set()  # (turn, unit, from, to) of moves already sent
+        self._held: set[tuple[int, int]] = set()  # (turn, unit) told to wait after a stuck move
+        self._turn = 0
 
     def reset(self, seed: int) -> None:
         self._seen = {}
         self._idle = {}
         self._tried = set()
+        self._sent = set()
+        self._held = set()
+        self._turn = 0
 
     def act(self, snap: Snapshot) -> Decision:
+        if snap.turn < self._turn:  # a new game without reset()
+            self._sent, self._held = set(), set()
+        self._turn = snap.turn
+        decision = self._choose(snap)
+        a = decision.action
+        if isinstance(a, MoveUnit):
+            unit = next((u for u in snap.units if u.id == a.unit_id), None)
+            key = (snap.turn, a.unit_id, unit.coord if unit else None, a.to)
+            skip = UnitCommand(unit_id=a.unit_id, command="skip")
+            held = (snap.turn, a.unit_id)
+            if key in self._sent and held not in self._held and skip in snap.legal_actions:
+                # The same move from the same tile this turn: it went nowhere last time.
+                self._held.add(held)
+                return Decision(skip, f"unit {a.unit_id} could not get through; waits a turn")
+            self._sent.add(key)
+        return decision
+
+    def _choose(self, snap: Snapshot) -> Decision:
         legal = set(snap.legal_actions)
         mine = [u for u in snap.units if u.owner == snap.player.id]
         enemies = {u.coord for u in snap.units if u.owner != snap.player.id}
