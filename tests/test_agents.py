@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,3 +82,19 @@ def test_civ6_water_and_mountains_are_not_city_sites():
     assert not can_settle("coast") and not can_settle("lake") and not can_settle("ocean")
     assert not can_settle("mountains") and not can_settle("grass_mountain")
     assert can_settle("grass") and can_settle("plains_hills")
+
+
+def test_land_steps_go_around_water():
+    from napoleon.schema import Coord, Snapshot
+    from napoleon.sites import land_steps
+
+    snap = Snapshot.model_construct(
+        tiles=[
+            SimpleNamespace(coord=Coord(q=q, r=0), terrain="coast" if q == 1 else "grass")
+            for q in range(3)
+        ]
+        + [SimpleNamespace(coord=Coord(q=q, r=-1), terrain="grass") for q in range(1, 4)]
+    )
+    steps = land_steps(snap, Coord(q=0, r=0))
+    assert Coord(q=1, r=0) not in steps
+    assert steps[Coord(q=2, r=0)] == 3  # (0,0) -> (1,-1) -> (2,-1) -> (2,0)

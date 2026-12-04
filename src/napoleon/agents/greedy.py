@@ -11,7 +11,7 @@ trader to the farthest of its own cities.
 from __future__ import annotations
 
 from napoleon.agents.base import Decision
-from napoleon.hexgrid import distance
+from napoleon.hexgrid import distance, neighbors
 from napoleon.schema import (
     Action,
     Coord,
@@ -30,7 +30,7 @@ from napoleon.schema import (
     Unit,
     UnitCommand,
 )
-from napoleon.sites import GOOD_SITE, can_settle, site_value, terrain_map
+from napoleon.sites import GOOD_SITE, can_settle, land_steps, site_value, terrain_map
 
 REACH = 4  # how far a settler on poor land will walk to a good site
 PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
@@ -154,6 +154,11 @@ class GreedyAgent:
                     continue
                 site = self._site(snap, u.coord)
                 if site is not None:
+                    step = self._first_step(snap, u.coord, site, enemies)
+                    if step is not None:
+                        best = next((a for a in moves if a.to == step), None)
+                        if best is not None:
+                            return Decision(best, f"settler {u.id} heads for a city site at {site}")
                     best = min(moves, key=lambda a: (distance(a.to, site), a.to.q, a.to.r))
                     if distance(best.to, site) < distance(u.coord, site):
                         return Decision(best, f"settler {u.id} heads for a city site at {site}")
@@ -226,11 +231,30 @@ class GreedyAgent:
     def _good_site(self, snap: Snapshot, start: Coord) -> Coord | None:
         terrain = terrain_map(snap)
         sites = [c for c in self._sites(snap) if site_value(terrain, c) >= GOOD_SITE]
-        return min(sites, key=lambda c: (distance(start, c), c.q, c.r)) if sites else None
+        return self._nearest(snap, start, sites)
 
     def _any_site(self, snap: Snapshot, start: Coord) -> Coord | None:
-        sites = self._sites(snap)
-        return min(sites, key=lambda c: (distance(start, c), c.q, c.r)) if sites else None
+        return self._nearest(snap, start, self._sites(snap))
+
+    @staticmethod
+    def _nearest(snap: Snapshot, start: Coord, sites: list[Coord]) -> Coord | None:
+        """The site fewest steps away over known land; straight-line nearest if none is."""
+        if not sites:
+            return None
+        walk = land_steps(snap, start)
+        reachable = [c for c in sites if c in walk]
+        if reachable:
+            return min(reachable, key=lambda c: (walk[c], c.q, c.r))
+        return min(sites, key=lambda c: (distance(start, c), c.q, c.r))
+
+    @staticmethod
+    def _first_step(snap: Snapshot, start: Coord, goal: Coord, avoid) -> Coord | None:
+        """The neighbour of ``start`` on a shortest land path to ``goal``, if there is one."""
+        back = land_steps(snap, goal, avoid=avoid)
+        if start not in back:
+            return None
+        nexts = [n for n in neighbors(start) if n in back and back[n] < back[start]]
+        return min(nexts, key=lambda n: (back[n], n.q, n.r)) if nexts else None
 
     def _sites(self, snap: Snapshot) -> list[Coord]:
         """Known tiles where a city could go, clear of everyone's land."""

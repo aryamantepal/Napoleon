@@ -57,3 +57,24 @@ def site_value(terrain: dict[Coord, str], at: Coord) -> float:
 
 def terrain_map(snap: Snapshot) -> dict[Coord, str]:
     return {t.coord: t.terrain for t in snap.tiles}
+
+
+def land_steps(snap: Snapshot, start: Coord, avoid=()) -> dict[Coord, int]:
+    """Steps from ``start`` to every known land tile reachable over known land.
+
+    Water and mountains block; so do tiles in ``avoid``. Movement costs (hills, woods) are
+    ignored: this is for choosing a reachable target and a direction, not timing.
+    """
+    land = {t.coord for t in snap.tiles if can_settle(t.terrain)} - set(avoid)
+    land.add(start)
+    steps = {start: 0}
+    frontier = [start]
+    while frontier:
+        nxt = []
+        for c in frontier:
+            for n in neighbors(c):
+                if n in land and n not in steps:
+                    steps[n] = steps[c] + 1
+                    nxt.append(n)
+        frontier = nxt
+    return steps
