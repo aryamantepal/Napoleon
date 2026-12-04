@@ -197,7 +197,7 @@ class Civ6Backend:
                     if (
                         "TRADER" in u.unit_type
                         and u.moves_remaining > 0
-                        and unit_index(u.unit_id) in idle
+                        and (u.unit_id in idle or unit_index(u.unit_id) in idle)
                         and (u.x, u.y) in in_city
                     ):
                         destinations[u.unit_id] = await s.get_trade_destinations(
