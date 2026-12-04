@@ -297,7 +297,7 @@ class LiveSource:
         if "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" in kinds:
             assignments = pick_policies(await self.get_policies())
             if assignments:
-                await self._gs.set_policies(assignments)
+                await self.set_policies(assignments)
         try:
             result: str = await asyncio.wait_for(self._gs.end_turn(), self.end_turn_timeout)
         except TimeoutError:
@@ -357,6 +357,16 @@ class LiveSource:
                 p for p in status.available_policies if p.policy_type not in obsolete
             ]
         return status
+
+    async def set_policies(self, assignments: dict[int, str]) -> str:
+        """civ6-mcp's set_policies, after closing any open diplomacy screen.
+
+        With a leader's dialog open the game refuses policy changes without an error.
+        Live turn 283: Egypt's dialog stayed open, the empty slot stayed empty, and the
+        turn never ended, so the end-turn settling never ran.
+        """
+        await self._settle_diplomacy()
+        return await self._gs.set_policies(assignments)
 
     async def ready_unit_ids(self) -> list[int]:
         lines: list[str] = await self._gs.conn.execute_write(
