@@ -20,6 +20,11 @@ are running; a trader standing in a city, with a free slot, can ``MakeTradeRoute
 destination city. A trader on a route has ``Unit.on_route`` set. An empty slot is lost
 income, so keep ``used`` at ``capacity``. Older run files (schema 0.4 and earlier) have none
 of these fields and load with their defaults.
+
+Gold (``Player.gold``) buys what a city could build: ``Purchase`` finishes the item at once.
+``City.purchase_costs`` gives the gold price of each item a city can buy this turn, and a
+``Purchase`` is legal only when the player can afford it (one per city per turn in the fake
+game). Run files older than schema 0.6 have no ``purchase_costs`` and load with none.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "0.5"
+SCHEMA_VERSION = "0.6"
 
 
 class _Model(BaseModel):
@@ -96,6 +101,7 @@ class City(_Model):
     production_cost: float | None = None
     is_capital: bool = False
     hp: int = 100
+    purchase_costs: dict[str, int] = Field(default_factory=dict)  # item -> gold price now
 
 
 class ResearchState(_Model):
@@ -241,6 +247,14 @@ class MakeTradeRoute(_Model):
     target_city_id: int
 
 
+class Purchase(_Model):
+    """Buy ``item`` in the city with gold: the unit appears or the building completes now."""
+
+    type: Literal["purchase"] = "purchase"
+    city_id: int
+    item: str
+
+
 class SetResearch(_Model):
     type: Literal["set_research"] = "set_research"
     tech: str
@@ -264,6 +278,7 @@ Action = Annotated[
     | SetPolicy
     | SetGovernment
     | MakeTradeRoute
+    | Purchase
     | SetResearch
     | SetCivic
     | EndTurn,
