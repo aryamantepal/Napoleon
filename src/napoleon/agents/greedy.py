@@ -5,7 +5,8 @@ toward it. The rest is the same in every game: settle about six cities early, ke
 two builders per city improving the best open tiles (and chopping features when a city is
 building something big), fill every policy slot, keep a few warriors for barbarians, and keep
 every trade route slot filled: build traders until the routes are full and send each idle
-trader to the farthest of its own cities.
+trader to the farthest of its own cities. Spare gold buys what production would otherwise
+take turns to build (see ``_purchase``).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from napoleon.schema import (
     ImproveTile,
     MakeTradeRoute,
     MoveUnit,
+    Purchase,
     RemoveFeature,
     SetCivic,
     SetGovernment,
@@ -44,6 +46,11 @@ RETRY_JOBS_AFTER = 8  # turns before a builder tries a tile where it found nothi
 BIG_ITEM_COST = 50  # a city building something this dear is worth chopping for
 CHOPPABLE = {"woods", "forest", "rainforest", "jungle", "marsh"}
 FLAT = {"grassland", "grass", "plains", "tundra"}
+
+# Gold stays in the bank as a cushion: RESERVE_BASE plus RESERVE_PER_CITY for each city. Only
+# gold above it is spent, so an upkeep dip or a sudden need never finds the treasury empty.
+RESERVE_BASE = 50
+RESERVE_PER_CITY = 10
 
 # Per victory goal: what to research and develop first, and what to build in cities.
 GOALS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -229,6 +236,10 @@ class GreedyAgent:
             return decision
 
         decision = self._traders(snap, mine)
+        if decision:
+            return decision
+
+        decision = self._purchase(snap, legal)
         if decision:
             return decision
 
@@ -451,6 +462,40 @@ class GreedyAgent:
         traders = sum(1 for u in snap.units if u.owner == snap.player.id and u.type == "trader")
         building = sum(1 for c in snap.cities if c.production == "trader" and c.id != city_id)
         return traders + building < snap.trade.capacity
+
+    # Gold ----------------------------------------------------------------------------
+
+    def _purchase(self, snap: Snapshot, legal: set) -> Decision | None:
+        """Spend gold above the reserve. Settlers first while expanding, then builders when
+        they are short, then a trader while routes are not full, then the goal's buildings."""
+        reserve = RESERVE_BASE + RESERVE_PER_CITY * len(snap.cities)
+        spare = snap.player.gold - reserve
+        if spare <= 0:
+            return None
+        mine = [u for u in snap.units if u.owner == snap.player.id]
+        builders = sum(1 for u in mine if u.type == "builder")
+        short_builders = builders < min(
+            BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1
+        )
+        expanding = self._expanding(snap)
+        for item, wanted in (
+            ("settler", expanding),
+            ("builder", short_builders),
+            ("trader", True),
+            *((b, True) for b in GOALS[self.goal]["buildings"]),
+        ):
+            if not wanted:
+                continue
+            for city in sorted(snap.cities, key=lambda c: c.id):
+                if item == "settler" and city.population < 2:
+                    continue
+                if item == "trader" and not self._wants_trader(snap, city.id):
+                    continue
+                cost = city.purchase_costs.get(item)
+                buy = Purchase(city_id=city.id, item=item)
+                if cost is not None and cost <= spare and buy in legal:
+                    return Decision(buy, f"buy {item} in {city.name} for {cost} gold")
+        return None
 
     # Government and policies ---------------------------------------------------------
 
