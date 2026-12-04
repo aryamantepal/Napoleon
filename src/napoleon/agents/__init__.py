@@ -6,6 +6,7 @@ from napoleon.agents.base import Agent, Decision
 from napoleon.agents.continual import ContinualAgent
 from napoleon.agents.direct import DirectAgent
 from napoleon.agents.greedy import GreedyAgent
+from napoleon.agents.mastaba import MastabaAgent
 from napoleon.agents.random_agent import RandomAgent
 from napoleon.agents.react import ReActAgent
 from napoleon.agents.reflexion import ReflexionAgent
@@ -20,11 +21,12 @@ AGENTS: dict[str, Callable[..., Agent]] = {
     "reflexion": ReflexionAgent,
     "voyager": VoyagerAgent,
     "continual": ContinualAgent,
+    "mastaba": MastabaAgent,
     "rl": RLAgent,
 }
 
 # Agents built around an LLM client; the rest take no arguments.
-LLM_AGENTS = frozenset({"direct", "react", "reflexion", "voyager", "continual"})
+LLM_AGENTS = frozenset({"direct", "react", "reflexion", "voyager", "continual", "mastaba"})
 
 __all__ = [
     "AGENTS",
@@ -34,6 +36,7 @@ __all__ = [
     "Decision",
     "DirectAgent",
     "GreedyAgent",
+    "MastabaAgent",
     "RandomAgent",
     "ReActAgent",
     "RLAgent",

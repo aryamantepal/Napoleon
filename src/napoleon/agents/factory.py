@@ -42,6 +42,15 @@ OPTIONS: dict[str, tuple[str, ...]] = {
         "verify",
         *CONDITION,
     ),
+    "mastaba": (
+        "max_retries",
+        "max_tokens",
+        "advisor_every",
+        "turn_tokens",
+        "batch",
+        "cot",
+        "stance",
+    ),
 }
 
 
