@@ -13,6 +13,13 @@ Builders (``Unit.charges`` says how many jobs they have left) build a tile impro
 remove a feature on the tile they stand on. Policy cards go in the government's slots
 (``Snapshot.government``); an empty slot that an unlocked policy fits, or a government
 change on offer, is a ``policy_needed`` blocker.
+
+Traders (``Unit.type == "trader"``, built once the tech or civic that unlocks them is in)
+run trade routes. ``Snapshot.trade`` says how many routes the player can run and how many
+are running; a trader standing in a city, with a free slot, can ``MakeTradeRoute`` to a
+destination city. A trader on a route has ``Unit.on_route`` set. An empty slot is lost
+income, so keep ``used`` at ``capacity``. Older run files (schema 0.4 and earlier) have none
+of these fields and load with their defaults.
 """
 
 from __future__ import annotations
@@ -21,7 +28,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "0.4"
+SCHEMA_VERSION = "0.5"
 
 
 class _Model(BaseModel):
@@ -73,6 +80,7 @@ class Unit(_Model):
     max_moves: int
     fortified: bool = False
     charges: int = 0  # builder jobs left; 0 for every other unit
+    on_route: bool = False  # a trader running a trade route
 
 
 class City(_Model):
@@ -136,6 +144,13 @@ class Government(_Model):
     slots: tuple[PolicySlot, ...] = ()
     unlocked: tuple[str, ...] = ()
     available: tuple[str, ...] = ()
+
+
+class TradeStatus(_Model):
+    """Trade route slots: ``capacity`` the player may run, ``used`` of them running."""
+
+    capacity: int = 0
+    used: int = 0
 
 
 BlockerKind = Literal[
@@ -217,6 +232,15 @@ class SetGovernment(_Model):
     government: str
 
 
+class MakeTradeRoute(_Model):
+    """A trader standing in one of the player's cities starts a route to ``target_city_id``.
+    The route pays the origin city gold (and food and production) until it ends."""
+
+    type: Literal["make_trade_route"] = "make_trade_route"
+    unit_id: int
+    target_city_id: int
+
+
 class SetResearch(_Model):
     type: Literal["set_research"] = "set_research"
     tech: str
@@ -239,6 +263,7 @@ Action = Annotated[
     | RemoveFeature
     | SetPolicy
     | SetGovernment
+    | MakeTradeRoute
     | SetResearch
     | SetCivic
     | EndTurn,
@@ -270,6 +295,7 @@ class Snapshot(_Model):
     tech: ResearchState = ResearchState()
     civics: ResearchState = ResearchState()
     government: Government = Government()
+    trade: TradeStatus = TradeStatus()
     contacts: tuple[Contact, ...] = ()
     tiles: tuple[Tile, ...] = ()
     victory_progress: dict[str, float] = Field(default_factory=dict)

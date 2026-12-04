@@ -3,7 +3,9 @@
 It picks a victory goal (science by default) and leans research, civics and buildings
 toward it. The rest is the same in every game: settle about six cities early, keep one or
 two builders per city improving the best open tiles (and chopping features when a city is
-building something big), fill every policy slot, and keep a few warriors for barbarians.
+building something big), fill every policy slot, keep a few warriors for barbarians, and keep
+every trade route slot filled: build traders until the routes are full and send each idle
+trader to the farthest of its own cities.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from napoleon.schema import (
     Coord,
     EndTurn,
     ImproveTile,
+    MakeTradeRoute,
     MoveUnit,
     RemoveFeature,
     SetCivic,
@@ -162,6 +165,10 @@ class GreedyAgent:
         # Pending government and policy choices come before builders: they change what is worth
         # building and cost nothing.
         decision = self._government(snap, legal) or self._policies(snap, legal)
+        if decision:
+            return decision
+
+        decision = self._traders(snap, mine)
         if decision:
             return decision
 
@@ -317,6 +324,43 @@ class GreedyAgent:
                 best = (score, t.coord)
         return best[1] if best else None
 
+    # Trade routes --------------------------------------------------------------------
+
+    def _traders(self, snap: Snapshot, mine: list) -> Decision | None:
+        """Start a route with every idle trader; walk one that is not at a city to the nearest."""
+        if snap.trade.used >= snap.trade.capacity:
+            return None
+        idle = sorted(
+            (u for u in mine if u.type == "trader" and not u.on_route), key=lambda u: u.id
+        )
+        for u in idle:
+            routes = [
+                a for a in snap.legal_actions if isinstance(a, MakeTradeRoute) and a.unit_id == u.id
+            ]
+            if routes:
+                coords = {c.id: c.coord for c in snap.cities}
+
+                def reach(a: MakeTradeRoute, u=u, coords=coords) -> tuple[int, int]:
+                    return distance(u.coord, coords[a.target_city_id]), a.target_city_id
+
+                best = max(routes, key=reach)
+                return Decision(best, f"trader {u.id} opens a route to city {best.target_city_id}")
+            moves = [a for a in snap.legal_actions if isinstance(a, MoveUnit) and a.unit_id == u.id]
+            if moves and snap.cities:
+                home = min((c.coord for c in snap.cities), key=lambda c: distance(c, u.coord))
+                step = min(moves, key=lambda a: (distance(a.to, home), a.to.q, a.to.r))
+                if distance(step.to, home) < distance(u.coord, home):
+                    return Decision(step, f"trader {u.id} walks to a city to start a route")
+        return None
+
+    def _wants_trader(self, snap: Snapshot, city_id: int) -> bool:
+        """Routes are not full yet: fewer traders (built or in the works) than route slots."""
+        if len(snap.cities) < 2:
+            return False
+        traders = sum(1 for u in snap.units if u.owner == snap.player.id and u.type == "trader")
+        building = sum(1 for c in snap.cities if c.production == "trader" and c.id != city_id)
+        return traders + building < snap.trade.capacity
+
     # Government and policies ---------------------------------------------------------
 
     def _government(self, snap: Snapshot, legal: set) -> Decision | None:
@@ -388,6 +432,8 @@ class GreedyAgent:
             wanted.append("warrior")
         if self._expanding(snap) and city.population >= 2:
             wanted.append("settler")
+        if self._wants_trader(snap, city_id):
+            wanted.append("trader")
         if builders < min(BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1):
             wanted.append("builder")
         wanted += [*GOALS[self.goal]["buildings"], "builder", "warrior"]
