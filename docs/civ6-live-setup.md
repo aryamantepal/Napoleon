@@ -8,7 +8,7 @@ the game open.
 
 ## Setup
 
-1. Civ VI (Steam, Gathering Storm) with the FireTuner port enabled. Follow civ6-mcp's
+1. Civ VI (Steam; the base game works, expansions optional) with the FireTuner port enabled. Follow civ6-mcp's
    README for your OS: on Windows the Tuner is an in-game option and needs the Civ VI
    SDK; on macOS and Linux set `EnableTuner 1` in `AppOptions.txt`. Only one tuner
    connection is allowed, so close FireTuner.exe and any civ6-mcp MCP server first.
@@ -41,6 +41,12 @@ two small Lua reads of its own. Three civ6-mcp behaviours are handled in
 On macOS and Windows a save is found and loaded through Lua. If Lua cannot see it,
 civ6-mcp falls back to clicking through the menus with OCR, which needs its
 `launcher` extra (`pip install 'civ6-mcp[launcher-macos]'`) and a windowed game.
+
+- civ6-mcp's Lua calls expansion-only methods (`GetFavor`, `GetCulturalIdentity`,
+  `Game.GetEras`). On the base game these are nil, so `BaseGameConnection` rewrites each
+  script into guarded calls that return defaults (favor 0, no loyalty, era score 0).
+  If another read fails with `function expected instead of nil`, add the method to
+  `EXPANSION_METHODS`.
 
 ## Starting saves
 

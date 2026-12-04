@@ -3,7 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 
-from napoleon.civ6.live import LiveSource
+from napoleon.civ6.live import LiveSource, base_game_lua
 from napoleon.civ6.source import is_error
 
 
@@ -64,3 +64,24 @@ def test_end_turn_refusals_count_as_errors():
     assert is_error("End turn requested (turn is still 12). Check get_pending_diplomacy")
     assert is_error("RUN ABORTED — save scumming threshold exceeded.")
     assert not is_error("Turn 12 ended. Now turn 13.")
+
+
+def test_base_game_lua_guards_expansion_calls():
+    code = "local favor = p:GetFavor()\nlocal cult = c:GetCulturalIdentity()\nprint(1)"
+    out = base_game_lua(code)
+    assert "(p.GetFavor and p:GetFavor() or 0)" in out
+    assert "(c.GetCulturalIdentity and c:GetCulturalIdentity() or nil)" in out
+    assert out.count("\n") == code.count("\n")
+
+
+def test_base_game_lua_shims_eras_on_the_first_line():
+    code = "local a = 1\nlocal e = Game.GetEras():GetCurrentEra()"
+    out = base_game_lua(code)
+    assert "__napEras():GetCurrentEra()" in out
+    assert out.count("\n") == code.count("\n")
+    assert out.splitlines()[0].startswith("local function __napEras()")
+
+
+def test_base_game_lua_leaves_other_code_alone():
+    code = "print(p:GetScore())"
+    assert base_game_lua(code) == code
