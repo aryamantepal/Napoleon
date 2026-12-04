@@ -150,3 +150,15 @@ def test_greedy_builder_does_not_walk_back_into_enemy_reach():
             foes = [u.coord for u in snap.units if u.owner != snap.player.id]
             assert all(distance(d.action.to, e) > 2 for e in foes)
         snap, _ = env.step(d.action)
+
+
+def test_civ6_neighbours_and_civilians_are_not_threats():
+    from napoleon.agents.greedy import hostile
+
+    def unit(owner, kind):
+        return SimpleNamespace(owner=owner, type=kind)
+
+    assert hostile(unit(63, "slinger"), 0)  # a barbarian
+    assert not hostile(unit(-1, "galley"), 0)  # another civ, at peace
+    assert not hostile(unit(63, "settler"), 0)
+    assert not hostile(unit(0, "warrior"), 0)
