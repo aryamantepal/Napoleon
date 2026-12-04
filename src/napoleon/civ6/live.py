@@ -303,6 +303,11 @@ class LiveSource:
         except TimeoutError:
             # Most often an advisor popup that appeared mid-turn and holds the AI turns.
             await self.dismiss_advisor()
+            # After a mid-turn diplomacy pause civ6-mcp marks the end-turn request as in
+            # flight and never sends it again; if the game did not carry on, every later
+            # end_turn only waits. Clear the mark so the next one sends the request.
+            self._gs._pending_end_turn = False
+            self._gs._pending_end_turn_from = None
             return f"Error: end turn did not finish in {self.end_turn_timeout:.0f}s"
         return result
 

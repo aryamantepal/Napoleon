@@ -208,7 +208,10 @@ def test_end_turn_that_hangs_is_an_error():
         return []
 
     src.end_turn_blockers = no_blockers
+    gs._pending_end_turn, gs._pending_end_turn_from = True, 13
     assert is_error(asyncio.run(src.end_turn()))
+    # civ6-mcp's in-flight mark is cleared, so the next end_turn sends the request again.
+    assert gs._pending_end_turn is False and gs._pending_end_turn_from is None
 
 
 def test_pick_pantheon_prefers_wide_play_and_falls_back_to_the_first():
