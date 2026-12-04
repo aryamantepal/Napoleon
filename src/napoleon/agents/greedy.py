@@ -11,6 +11,7 @@ take turns to build (see ``_purchase``).
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Collection
 
 from napoleon.agents.base import Decision
@@ -180,6 +181,14 @@ class GreedyAgent:
         self._turn = 0
         self._refused = set()
         self._failed = set()
+
+    def fork(self) -> GreedyAgent:
+        """A copy to ask "what would you do?" without touching this agent's memory."""
+        twin = copy.copy(self)
+        for name, value in vars(self).items():
+            if isinstance(value, set | dict):
+                setattr(twin, name, value.copy())  # the members are immutable
+        return twin
 
     def act(self, snap: Snapshot) -> Decision:
         if snap.turn < self._turn:  # a new game without reset()
