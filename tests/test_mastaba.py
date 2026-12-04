@@ -210,8 +210,9 @@ def test_parse_choices_counts_answers_that_are_no_option():
 
 @pytest.mark.parametrize("seed", [0, 3])
 def test_keeping_every_default_plays_exactly_like_greedy(tmp_path, seed):
-    greedy = play(tmp_path, GreedyAgent(), "greedy", seed=seed)
-    mastaba = play(tmp_path, MastabaAgent(ScriptedClient(Stub())), "mastaba", seed=seed)
+    greedy = play(tmp_path, GreedyAgent(), "greedy", turns=60, seed=seed)
+    agent = MastabaAgent(ScriptedClient(Stub()))
+    mastaba = play(tmp_path, agent, "mastaba", turns=60, seed=seed)
     assert actions(mastaba) == actions(greedy)
     assert sum(e["asked"] for e in events(mastaba, "mastaba_turn")) > 0
 
@@ -229,8 +230,8 @@ def test_illegal_answers_fall_back_to_greedy(tmp_path):
     def illegal(key, prompt):
         return {"type": "move_unit", "unit_id": 999, "to": {"q": 50, "r": 50}}
 
-    run = play(tmp_path, MastabaAgent(ScriptedClient(Stub(pick=illegal))), "illegal")
-    greedy = play(tmp_path, GreedyAgent(), "greedy")
+    run = play(tmp_path, MastabaAgent(ScriptedClient(Stub(pick=illegal))), "illegal", turns=60)
+    greedy = play(tmp_path, GreedyAgent(), "greedy", turns=60)
     assert actions(run) == actions(greedy)
     assert compute_metrics(run).failed_steps == 0
     turns = events(run, "mastaba_turn")
