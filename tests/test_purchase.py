@@ -28,7 +28,7 @@ def one_city(gold):
 
 
 def test_schema_roundtrip_and_old_run_files_load():
-    assert SCHEMA_VERSION == "0.6"
+    assert SCHEMA_VERSION == "0.7"
     action = parse_action({"type": "purchase", "city_id": 3, "item": "builder"})
     assert action == Purchase(city_id=3, item="builder")
     assert ACTION_ADAPTER.validate_json(action.model_dump_json()) == action

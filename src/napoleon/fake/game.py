@@ -183,8 +183,30 @@ PRODUCTION: dict[str, tuple[int, str | None]] = {
     "monument": (40, None),
     "granary": (50, "pottery"),
     "library": (60, "writing"),
+    "market": (60, "currency"),
+    "workshop": (60, "bronze_working"),
+    "campus": (50, "writing"),
+    "commercial_hub": (60, "currency"),
+    "industrial_zone": (60, "bronze_working"),
 }
-BUILDINGS = {"monument", "granary", "library"}
+BUILDINGS = {"monument", "granary", "library", "market", "workshop"}
+
+# Districts take a tile: an owned, unimproved land tile that is not a city within
+# DISTRICT_RADIUS of the city, with no other district. The tile gives up its own yield and
+# the district gives 1 plus its adjacency count of its yield (science, gold or production).
+# Some buildings need the district first. A placement is offered only at the DISTRICT_OFFERS
+# best tiles of each district. A district counts a point of score, like a building.
+DISTRICT_RADIUS = 3
+DISTRICT_OFFERS = 2
+# district -> (yield it produces, terrains or features or improvements that add adjacency)
+DISTRICTS: dict[str, tuple[str, frozenset[str]]] = {
+    "campus": ("science", frozenset({"mountains", "rainforest", "woods"})),
+    "commercial_hub": ("gold", frozenset({"ocean", "farm", "plantation"})),
+    "industrial_zone": ("production", frozenset({"hills", "mine", "quarry"})),
+}
+DISTRICT_BUILDING = {"library": "campus", "market": "commercial_hub", "workshop": "industrial_zone"}
+MARKET_GOLD = 3.0
+WORKSHOP_PRODUCTION = 2.0
 
 # name -> (cost, prerequisites)
 TECHS: dict[str, tuple[int, tuple[str, ...]]] = {
@@ -262,6 +284,8 @@ class _City:
     production: str | None = None
     production_progress: float = 0.0
     buildings: set[str] = field(default_factory=set)
+    districts: dict[str, Coord] = field(default_factory=dict)
+    production_at: Coord | None = None
     is_capital: bool = False
     hp: int = MAX_HP
 
@@ -348,6 +372,7 @@ class FakeCivGame:
         self.features: dict[Coord, str] = {}
         self.resources: dict[Coord, str] = {}
         self.improvements: dict[Coord, str] = {}
+        self.districts: dict[Coord, str] = {}
         self._yield_cache: dict[Coord, tuple[float, float, float]] = {}
         self._place_features(seed)
         self._update_sight()
@@ -430,6 +455,7 @@ class FakeCivGame:
         if isinstance(action, SetProduction):
             city = self.cities[action.city_id]
             city.production = action.item
+            city.production_at = action.at
             return StepResult(ok=True, events=(f"{city.name} now building {action.item}",))
         if isinstance(action, ImproveTile):
             return self._improve(action)
@@ -460,7 +486,11 @@ class FakeCivGame:
     def score(self) -> int:
         pop = sum(c.population for c in self.cities.values() if c.owner == self.PLAYER)
         ncities = sum(1 for c in self.cities.values() if c.owner == self.PLAYER)
-        buildings = sum(len(c.buildings) for c in self.cities.values() if c.owner == self.PLAYER)
+        buildings = sum(
+            len(c.buildings) + len(c.districts)
+            for c in self.cities.values()
+            if c.owner == self.PLAYER
+        )
         return (
             KILL_POINTS * self.kills * (self.scenario == "skirmish")
             + 5 * ncities
@@ -583,7 +613,8 @@ class FakeCivGame:
     def _tile(self, c: Coord, owner: int | None, visible: bool) -> Tile:
         """Tiles are immutable, so reuse them until a feature or improvement changes."""
         feature, improvement = self.features.get(c), self.improvements.get(c)
-        key = (c.q, c.r, owner, visible, feature, improvement)
+        district = self.districts.get(c)
+        key = (c.q, c.r, owner, visible, feature, improvement, district)
         hit = self._tiles.get(key)
         if hit is None:
             hit = self._tiles[key] = Tile(
@@ -592,6 +623,7 @@ class FakeCivGame:
                 feature=feature,
                 resource=self.resources.get(c),
                 improvement=improvement,
+                district=district,
                 owner=owner,
                 visible=visible,
             )
@@ -623,6 +655,8 @@ class FakeCivGame:
     def _tile_yield(self, c: Coord) -> tuple[float, float, float]:
         """(food, production, gold) of a tile: terrain, feature, resource and improvement."""
         hit = self._yield_cache.get(c)
+        if hit is None and c in self.districts:
+            hit = self._yield_cache[c] = (0.0, 0.0, 0.0)
         if hit is None:
             parts = [TERRAIN_YIELDS[self.terrain[c]]]
             if c in self.features:
@@ -654,6 +688,16 @@ class FakeCivGame:
         if "granary" in city.buildings:
             food += 1
         science = 1 + 0.5 * city.population + (2 if "library" in city.buildings else 0)
+        if "market" in city.buildings:
+            gold += MARKET_GOLD
+        if "workshop" in city.buildings:
+            prod += WORKSHOP_PRODUCTION
+        for district, at in city.districts.items():
+            bonus = 1 + self._adjacency(district, at)
+            kind = DISTRICTS[district][0]
+            science += bonus if kind == "science" else 0
+            gold += bonus if kind == "gold" else 0
+            prod += bonus if kind == "production" else 0
         culture = 1 + (2 if "monument" in city.buildings else 0)
         slotted = self._slotted()
         prod += "urban_planning" in slotted
@@ -690,6 +734,8 @@ class FakeCivGame:
             production=city.production,
             production_progress=city.production_progress,
             production_cost=cost,
+            production_at=city.production_at,
+            districts=tuple(sorted(city.districts)),
             is_capital=city.is_capital,
             hp=city.hp,
             purchase_costs={i: self._price(i) for i in self._purchasable(city)},
@@ -771,6 +817,10 @@ class FakeCivGame:
                 continue
             if item in BUILDINGS and item in city.buildings:
                 continue
+            if item in DISTRICTS and item in city.districts:
+                continue
+            if item in DISTRICT_BUILDING and DISTRICT_BUILDING[item] not in city.districts:
+                continue
             if item == "settler" and city.population < 2:
                 continue
             out.append(item)
@@ -785,7 +835,7 @@ class FakeCivGame:
         if city.owner != self.PLAYER or city.id in self._bought:
             return []
         room = self._spawn_spot(city) is not None
-        return [i for i in self._buildable(city) if i in BUILDINGS or room]
+        return [i for i in self._buildable(city) if i in BUILDINGS or (i not in DISTRICTS and room)]
 
     def _purchase(self, action: Purchase) -> StepResult:
         city = self.cities[action.city_id]
@@ -806,6 +856,58 @@ class FakeCivGame:
         assert spot is not None
         self._new_unit(action.item, spot)
         return StepResult(ok=True, events=(f"{city.name} bought {action.item} for {price} gold",))
+
+    def _adjacency(self, district: str, at: Coord) -> int:
+        """Neighbouring tiles whose terrain, feature or improvement suits the district."""
+        likes = DISTRICTS[district][1]
+        return sum(
+            1
+            for n in neighbors(at)
+            if n in self.terrain
+            and (
+                self.terrain[n] in likes
+                or self.features.get(n) in likes
+                or self.improvements.get(n) in likes
+            )
+        )
+
+    def _open_tiles(self, city: _City) -> list[Coord]:
+        """Tiles a district of the city could stand on."""
+        owners = self._owners()
+        taken = {c.coord for c in self.cities.values()}
+        return [
+            c
+            for c in self._ring(city.coord, DISTRICT_RADIUS)
+            if owners.get(c) == city.owner
+            and c not in taken
+            and c not in self.districts
+            and c not in self.improvements
+            and c not in self.resources
+            and self.terrain[c] not in IMPASSABLE
+        ]
+
+    def _district_tiles(self, city: _City, district: str) -> list[Coord]:
+        """The best few tiles for ``district``, by adjacency, then the least yield given up."""
+        return sorted(
+            self._open_tiles(city),
+            key=lambda c: (-self._adjacency(district, c), sum(self._tile_yield(c)), c.q, c.r),
+        )[:DISTRICT_OFFERS]
+
+    def _place_district(self, city: _City) -> str:
+        item, at = city.production, city.production_at
+        assert item is not None
+        if at is None or at not in self._open_tiles(city):
+            options = self._district_tiles(city, item)
+            if not options:
+                city.production = city.production_at = None
+                return f"{city.name} has no tile for its {item}; it waits for orders"
+            at = options[0]
+        city.districts[item] = at
+        self.districts[at] = item
+        self.features.pop(at, None)
+        self._yield_cache.clear()
+        city.production = city.production_at = None
+        return f"{city.name} built a {item} at ({at.q}, {at.r})"
 
     def _spawn_spot(self, city: _City) -> Coord | None:
         """The city tile if free, else a free passable neighbour, else None."""
@@ -873,7 +975,7 @@ class FakeCivGame:
         )
 
     def _improvements_here(self, c: Coord) -> list[str]:
-        if c in self.improvements:
+        if c in self.improvements or c in self.districts:
             return []
         terrain, feature = self.terrain[c], self.features.get(c)
         resource = self.resources.get(c)
@@ -923,7 +1025,13 @@ class FakeCivGame:
             if c.owner != self.PLAYER:
                 continue
             for item in self._buildable(c):
-                if item != c.production:
+                if item in DISTRICTS:
+                    acts += [
+                        SetProduction(city_id=c.id, item=item, at=at)
+                        for at in self._district_tiles(c, item)
+                        if (item, at) != (c.production, c.production_at)
+                    ]
+                elif item != c.production:
                     acts.append(SetProduction(city_id=c.id, item=item))
             acts += [
                 Purchase(city_id=c.id, item=item)
@@ -1243,6 +1351,8 @@ class FakeCivGame:
             city.buildings.add(item)
             city.production = None
             return f"{city.name} built {item}"
+        if item in DISTRICTS:
+            return self._place_district(city)
         spot = self._spawn_spot(city)
         if spot is None:
             # Keep the progress so the unit appears once a tile frees up.
