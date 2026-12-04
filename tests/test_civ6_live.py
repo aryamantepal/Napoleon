@@ -290,3 +290,27 @@ def test_policies_are_set_after_open_diplomacy_is_answered():
 
     asyncio.run(LiveSource(GS(), NS(SENTINEL="DONE")).set_policies({1: "POLICY_X"}))
     assert calls == [("respond", 4), ("set", {1: "POLICY_X"})]
+
+
+def test_end_turn_gives_up_early_when_it_is_still_our_turn():
+    class Conn:
+        async def execute_read(self, code):
+            return ["30|true", "END"]
+
+    class GS:
+        conn = Conn()
+        _pending_end_turn = True
+        _pending_end_turn_from = 30
+
+        async def end_turn(self):
+            await asyncio.sleep(10)
+
+    src = LiveSource(GS(), lua=SimpleNamespace(SENTINEL="END"), poll_every=0.01, stall_after=0.05)
+
+    async def blockers():
+        return [("ENDTURN_BLOCKING_UNITS", "Command Units")]
+
+    src.end_turn_blockers = blockers
+    out = asyncio.run(src._end_turn_watched())
+    assert out.startswith("Error: the turn did not end") and "Command Units" in out
+    assert src._gs._pending_end_turn is False
