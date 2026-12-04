@@ -8,8 +8,16 @@ from napoleon.civ6.source import is_error
 
 
 class FakeConn:
-    def __init__(self) -> None:
+    def __init__(self, found: bool = True) -> None:
         self.reconnects = 0
+        self.found = found
+        self.scripts: list[str] = []
+
+    async def execute_write(self, code: str) -> list[str]:
+        self.scripts.append(code)
+        if len(self.scripts) == 1:
+            return []
+        return ["RESULT|FOUND" if self.found else "RESULT|NOT_FOUND"]
 
     async def reconnect(self) -> None:
         self.reconnects += 1
@@ -18,16 +26,12 @@ class FakeConn:
 class FakeGameState:
     """Answers reads only after ``loading_polls`` reconnects, like a reloading game."""
 
-    def __init__(self, load_result: str = "Loading save: s.", loading_polls: int = 2) -> None:
-        self.conn = FakeConn()
-        self.load_result = load_result
+    def __init__(self, found: bool = True, loading_polls: int = 2) -> None:
+        self.conn = FakeConn(found)
         self.loading_polls = loading_polls
         self._save_load_history = [(0.0, 40, "s"), (1.0, 80, "s")]
         self._run_aborted = True
         self._last_snapshot = object()
-
-    async def load_game_save(self, save_name: str) -> str:
-        return self.load_result
 
     async def get_game_overview(self):
         if self.conn.reconnects <= self.loading_polls:
@@ -36,7 +40,8 @@ class FakeGameState:
 
 
 def load(gs: FakeGameState, timeout: float = 1.0) -> str:
-    src = LiveSource(gs, lua=None, load_timeout=timeout, poll_every=0.001)
+    lua = SimpleNamespace(SENTINEL="END")
+    src = LiveSource(gs, lua=lua, load_timeout=timeout, poll_every=0.001)
     return asyncio.run(src.load_game_save("s"))
 
 
@@ -55,8 +60,14 @@ def test_load_that_never_finishes_is_an_error():
 
 
 def test_refused_load_is_passed_through_without_waiting():
-    gs = FakeGameState(load_result="Error: Save 's' not found")
+    gs = FakeGameState(found=False)
     assert is_error(load(gs)) and gs.conn.reconnects == 0
+
+
+def test_load_matches_the_save_with_or_without_its_extension():
+    gs = FakeGameState()
+    load(gs)
+    assert 's.Name == "s" or s.Name == "s.Civ6Save"' in gs.conn.scripts[0]
 
 
 def test_end_turn_refusals_count_as_errors():

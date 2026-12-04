@@ -76,6 +76,31 @@ class BaseGameConnection:
         return await self._conn.execute_in_state(state, base_game_lua(code), *args, **kwargs)
 
 
+# Starts a load of save {name} (with or without .Civ6Save). The list arrives as an
+# event; the result is left in ExposedMembers.NapLoad for polling.
+LOAD_SAVE_LUA = """
+if not ExposedMembers then ExposedMembers = {} end
+ExposedMembers.NapLoad = nil
+local function OnResults(fileList, qid)
+    UI.CloseFileListQuery(qid)
+    LuaEvents.FileListQueryResults.Remove(OnResults)
+    for _, s in ipairs(fileList) do
+        if s.Name == "{name}" or s.Name == "{name}.Civ6Save" then
+            ExposedMembers.NapLoad = "FOUND"
+            Network.LeaveGame()
+            Network.LoadGame(s, ServerType.SERVER_TYPE_NONE)
+            return
+        end
+    end
+    ExposedMembers.NapLoad = "NOT_FOUND"
+end
+LuaEvents.FileListQueryResults.Add(OnResults)
+UI.QuerySaveGameList(SaveLocations.LOCAL_STORAGE, SaveTypes.SINGLE_PLAYER,
+    SaveLocationOptions.NORMAL + SaveLocationOptions.AUTOSAVE
+    + SaveLocationOptions.QUICKSAVE + SaveLocationOptions.LOAD_METADATA)
+"""
+
+
 class LiveSource:
     """civ6-mcp's ``GameState`` plus the two reads ``Civ6Source`` adds."""
 
@@ -95,13 +120,12 @@ class LiveSource:
     async def load_game_save(self, save_name: str) -> str:
         """Load a save and return once the reloaded game answers reads.
 
-        civ6-mcp's ``load_game_save`` returns as soon as the load starts. The reload
-        tears down the Lua states, so this reconnects and polls until the game reads
-        back. It also forgets earlier loads: civ6-mcp counts loads across different
-        turns as save scumming and aborts the run, but every Napoleon episode starts
-        with one.
+        The load starts through Lua (``_start_load``). The reload tears down the Lua
+        states, so this reconnects and polls until the game reads back. It also
+        forgets earlier loads: civ6-mcp counts loads across different turns as save
+        scumming and aborts the run, but every Napoleon episode starts with one.
         """
-        result: str = await self._gs.load_game_save(save_name)
+        result: str = await self._start_load(save_name)
         if result.lstrip().startswith(("Error", "ERR", "FAILED")):
             return result
         self._gs._save_load_history.clear()
@@ -119,6 +143,30 @@ class LiveSource:
             except Exception as exc:  # the game is still loading
                 last_error = exc
         return f"Error: {save_name!r} did not finish loading: {last_error}"
+
+    async def _start_load(self, save_name: str) -> str:
+        """Find a save in the game's own list and start loading it.
+
+        Not civ6-mcp's ``load_game_save``: on macOS the game lists saves with their
+        ``.Civ6Save`` extension, civ6-mcp matches the bare name, misses, and falls
+        back to killing and relaunching the game to load through the menus. This
+        matches either form and never touches the game process.
+        """
+        conn = self._gs.conn
+        sentinel = self._lq.SENTINEL
+        name = save_name.replace("\\", "\\\\").replace('"', '\\"')
+        await conn.execute_write(LOAD_SAVE_LUA.replace("{name}", name) + f'print("{sentinel}")')
+        for _ in range(40):
+            await asyncio.sleep(0.25)
+            lines = await conn.execute_write(
+                'if ExposedMembers.NapLoad then print("RESULT|" .. ExposedMembers.NapLoad) '
+                f'else print("PENDING") end; print("{sentinel}")'
+            )
+            if "RESULT|FOUND" in lines:
+                return f"Loading save: {save_name}."
+            if "RESULT|NOT_FOUND" in lines:
+                return f"Error: save {save_name!r} is not in the game's save list."
+        return f"Error: the game did not answer the save list query for {save_name!r}."
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._gs, name)
