@@ -70,8 +70,10 @@ class Civ6Backend:
         *,
         max_turns: int | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
+        attach: bool = False,
     ) -> None:
         self.source = source
+        self.attach_only = attach
         self.saves = dict(saves)
         self.max_turns = max_turns
         self.loop = loop or asyncio.new_event_loop()
@@ -94,6 +96,9 @@ class Civ6Backend:
     # GameBackend -----------------------------------------------------------------
 
     def reset(self, scenario: str, seed: int) -> None:
+        if self.attach_only:  # play on from the game as it stands, no load
+            self.attach()
+            return
         if scenario not in self.saves:
             raise ValueError(f"no save for scenario {scenario!r}; known: {sorted(self.saves)}")
         result = self.run(self.source.load_game_save(self.saves[scenario]))

@@ -135,6 +135,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--port", type=int, default=4318, help="civ6 only: FireTuner port")
     run.add_argument(
+        "--attach",
+        action="store_true",
+        help="civ6 only: play on from the game already open instead of loading a save",
+    )
+    run.add_argument(
         "--scenario",
         default="default",
         help=f"fake game: one of {', '.join(SCENARIOS)}; civ6: a scenario with a save",
@@ -470,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
                 from napoleon.civ6.live import connect
 
                 saves = {**DEFAULT_SAVES, **saves}
-                backend = connect(saves, port=args.port, max_turns=args.turns)
+                backend = connect(saves, port=args.port, max_turns=args.turns, attach=args.attach)
             else:
                 from napoleon.civ6.scripted import ScriptedSource
 

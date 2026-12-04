@@ -282,6 +282,7 @@ def connect(
     host: str = "127.0.0.1",
     port: int = 4318,
     max_turns: int | None = None,
+    attach: bool = False,
 ) -> Civ6Backend:
     """Open a FireTuner connection and return a ready-to-reset backend."""
     try:
@@ -295,4 +296,4 @@ def connect(
     conn = GameConnection(host=host, port=port)
     loop.run_until_complete(conn.connect())
     source = LiveSource(GameState(BaseGameConnection(conn)), lq)
-    return Civ6Backend(source, saves, max_turns=max_turns, loop=loop)
+    return Civ6Backend(source, saves, max_turns=max_turns, loop=loop, attach=attach)
