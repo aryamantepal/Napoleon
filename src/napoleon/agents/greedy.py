@@ -169,6 +169,7 @@ class GreedyAgent:
         self._held: set[tuple[int, int]] = set()  # (turn, unit) told to wait after a stuck move
         self._turn = 0
         self._refused: set[Coord] = set()  # tiles where found_city was refused as too close
+        self._failed: set[tuple] = set()  # (turn, action) the game refused this turn
 
     def reset(self, seed: int) -> None:
         self._seen = {}
@@ -178,11 +179,16 @@ class GreedyAgent:
         self._held = set()
         self._turn = 0
         self._refused = set()
+        self._failed = set()
 
     def act(self, snap: Snapshot) -> Decision:
         if snap.turn < self._turn:  # a new game without reset()
             self._sent, self._held, self._refused = set(), set(), set()
         self._turn = snap.turn
+        failed = {a for t, a in self._failed if t == snap.turn}
+        if failed:  # don't ask again for what the game refused this turn
+            legal = tuple(a for a in snap.legal_actions if a not in failed)
+            snap = snap.model_copy(update={"legal_actions": legal})
         decision = self._choose(snap)
         a = decision.action
         if isinstance(a, MoveUnit):
@@ -198,8 +204,10 @@ class GreedyAgent:
         return decision
 
     def observe_result(self, decision: Decision, result: StepResult, nxt: Snapshot) -> None:
-        """Remember where a city was refused for being too close to one we can't see."""
+        """Remember refused actions for the turn, and tiles too close to a city we can't see."""
         a = decision.action
+        if not result.ok and not isinstance(a, EndTurn):
+            self._failed.add((nxt.turn, a))
         if (
             isinstance(a, UnitCommand)
             and a.command == "found_city"
