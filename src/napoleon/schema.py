@@ -8,6 +8,11 @@ units and any other unit in sight, so check ``Unit.owner``. A ``MoveUnit`` onto 
 unit's tile is an attack. Only tiles the player has revealed appear in a snapshot, and
 ``Tile.visible`` says whether the player sees the tile this turn (``False`` means it is
 remembered from an earlier turn, under fog).
+
+Builders (``Unit.charges`` says how many jobs they have left) build a tile improvement or
+remove a feature on the tile they stand on. Policy cards go in the government's slots
+(``Snapshot.government``); an empty slot that an unlocked policy fits, or a government
+change on offer, is a ``policy_needed`` blocker.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "0.3"
+SCHEMA_VERSION = "0.4"
 
 
 class _Model(BaseModel):
@@ -53,6 +58,7 @@ class Tile(_Model):
     feature: str | None = None
     resource: str | None = None
     river: bool = False
+    improvement: str | None = None
     owner: int | None = None
     visible: bool = True
 
@@ -66,6 +72,7 @@ class Unit(_Model):
     moves_left: int
     max_moves: int
     fortified: bool = False
+    charges: int = 0  # builder jobs left; 0 for every other unit
 
 
 class City(_Model):
@@ -110,8 +117,34 @@ class Player(_Model):
     era: str | None = None
 
 
+class PolicySlot(_Model):
+    """One government slot. ``type`` is military, economic, diplomatic or wildcard."""
+
+    index: int
+    type: str
+    policy: str | None = None
+
+
+class Government(_Model):
+    """The player's government and policy cards.
+
+    ``unlocked`` lists the policies that can be slotted now or already are; a wildcard slot
+    takes any type. ``available`` lists other governments the player can switch to.
+    """
+
+    current: str | None = None
+    slots: tuple[PolicySlot, ...] = ()
+    unlocked: tuple[str, ...] = ()
+    available: tuple[str, ...] = ()
+
+
 BlockerKind = Literal[
-    "unit_needs_orders", "city_needs_production", "research_needed", "civic_needed", "other"
+    "unit_needs_orders",
+    "city_needs_production",
+    "research_needed",
+    "civic_needed",
+    "policy_needed",
+    "other",
 ]
 
 
@@ -123,7 +156,7 @@ class Blocker(_Model):
     either clears it or refuses the end of turn with a reason.
     """
 
-    kind: BlockerKind
+    kind: BlockerKind  # policy_needed: empty policy slot, or a government change to consider
     ref_id: int | None = None
     message: str = ""
 
@@ -152,6 +185,38 @@ class SetProduction(_Model):
     item: str
 
 
+class ImproveTile(_Model):
+    """A builder builds ``improvement`` (farm, mine, ...) on the tile it stands on."""
+
+    type: Literal["improve_tile"] = "improve_tile"
+    unit_id: int
+    improvement: str
+
+
+class RemoveFeature(_Model):
+    """A builder removes the feature (woods, rainforest, marsh) from its tile. The nearest
+    city gets a one-time production bonus."""
+
+    type: Literal["remove_feature"] = "remove_feature"
+    unit_id: int
+
+
+class SetPolicy(_Model):
+    """Put ``policy`` in government slot ``slot`` (replacing what is there)."""
+
+    type: Literal["set_policy"] = "set_policy"
+    slot: int
+    policy: str
+
+
+class SetGovernment(_Model):
+    """Switch to ``government``. Naming the current government keeps it and clears a
+    pending government-change blocker."""
+
+    type: Literal["set_government"] = "set_government"
+    government: str
+
+
 class SetResearch(_Model):
     type: Literal["set_research"] = "set_research"
     tech: str
@@ -167,7 +232,16 @@ class EndTurn(_Model):
 
 
 Action = Annotated[
-    MoveUnit | UnitCommand | SetProduction | SetResearch | SetCivic | EndTurn,
+    MoveUnit
+    | UnitCommand
+    | SetProduction
+    | ImproveTile
+    | RemoveFeature
+    | SetPolicy
+    | SetGovernment
+    | SetResearch
+    | SetCivic
+    | EndTurn,
     Field(discriminator="type"),
 ]
 
@@ -195,6 +269,7 @@ class Snapshot(_Model):
     units: tuple[Unit, ...] = ()
     tech: ResearchState = ResearchState()
     civics: ResearchState = ResearchState()
+    government: Government = Government()
     contacts: tuple[Contact, ...] = ()
     tiles: tuple[Tile, ...] = ()
     victory_progress: dict[str, float] = Field(default_factory=dict)
