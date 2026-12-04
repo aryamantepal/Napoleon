@@ -340,9 +340,11 @@ class GreedyAgent:
             if distance(step.to, home) < distance(u.coord, home):
                 return Decision(step, f"builder {u.id} retreats from an enemy")
         target = self._job(snap, u.coord, claimed)
-        if target is not None and moves:
+        # Don't walk back into reach of the enemy it just fled, or it shuttles every turn.
+        safe = [a for a in moves if all(distance(a.to, e) > 2 for e in enemies)]
+        if target is not None and safe:
             claimed.add(target)
-            step = min(moves, key=lambda a: (distance(a.to, target), a.to.q, a.to.r))
+            step = min(safe, key=lambda a: (distance(a.to, target), a.to.q, a.to.r))
             if distance(step.to, target) < distance(u.coord, target):
                 return Decision(step, f"builder {u.id} heads for a job at {target}")
         return None  # nothing to build: the unit gets a skip like any idle unit
