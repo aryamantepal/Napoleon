@@ -12,8 +12,12 @@ from napoleon.hexgrid import distance
 from napoleon.recording import load_run
 from napoleon.runner import run_game
 from napoleon.schema import (
+    ImproveTile,
     MoveUnit,
+    RemoveFeature,
     SetCivic,
+    SetGovernment,
+    SetPolicy,
     SetProduction,
     SetResearch,
     UnitCommand,
@@ -98,7 +102,7 @@ def test_actions_map_onto_civ6_mcp_calls():
 
     # Districts need a tile, so they are not offered.
     items = {a.item for a in snap.legal_actions if isinstance(a, SetProduction)}
-    assert items == {"warrior", "settler", "monument"}
+    assert items == {"warrior", "settler", "builder", "monument"}
     env.step(SetProduction(city_id=city.id, item="monument"))
     assert source.calls[-1] == ("set_city_production", city.id, "BUILDING", "BUILDING_MONUMENT")
     env.step(SetResearch(tech="pottery"))
@@ -192,3 +196,131 @@ def test_civ6_runs_ground_control_from_the_default_save_table(monkeypatch, tmp_p
         == 0
     )
     assert ("load_game_save", "0A_GROUND_CONTROL") in seen["source"].calls
+
+
+def _with_builder():
+    """A scripted game with a city, a builder next to it, and the opening orders given."""
+    env, source = make()
+    snap = env.reset()
+    env.step(UnitCommand(unit_id=own(snap, "settler").id, command="found_city"))
+    city = env.observe().cities[0]
+    env.step(SetProduction(city_id=city.id, item="builder"))
+    env.step(SetResearch(tech="pottery"))
+    env.step(SetCivic(civic="code_of_laws"))
+    return env, source
+
+
+def _builder_on(env, source, terrain=None, feature=False):
+    """Put a builder on a tile the city owns: the first with this terrain, or a feature."""
+    snap = env.observe()
+    for t in snap.tiles:
+        if t.owner != snap.player.id or t.coord == snap.cities[0].coord:
+            continue
+        if (terrain and t.terrain == terrain and not t.feature) or (feature and t.feature):
+            x, y = axial_to_offset(t.coord)
+            builder = source.give_builder(x, y)
+            env.backend.refresh()
+            return env.observe(), builder.unit_id
+    raise AssertionError("no such tile next to the city")
+
+
+def test_builder_actions_map_onto_civ6_mcp_calls():
+    env, source = _with_builder()
+    snap, uid = _builder_on(env, source, terrain="plains_hills")
+    builder = next(u for u in snap.units if u.id == uid)
+    assert builder.charges == 3
+    here = [a for a in snap.legal_actions if getattr(a, "unit_id", None) == uid]
+    assert ImproveTile(unit_id=uid, improvement="mine") in here
+    _, r = env.step(ImproveTile(unit_id=uid, improvement="mine"))
+    assert r.ok and source.calls[-1] == ("improve_tile", uid % 65536, "IMPROVEMENT_MINE")
+    snap = env.observe()
+    assert next(u for u in snap.units if u.id == uid).charges == 2
+    assert any(t.improvement == "mine" for t in snap.tiles)
+
+
+def test_builder_removes_a_feature():
+    env, source = _with_builder()
+    snap, uid = _builder_on(env, source, feature=True)
+    assert RemoveFeature(unit_id=uid) in snap.legal_actions
+    assert not any(
+        isinstance(a, ImproveTile) and a.unit_id == uid for a in snap.legal_actions
+    )  # the forest has to go first
+    _, r = env.step(RemoveFeature(unit_id=uid))
+    assert r.ok and source.calls[-1] == ("remove_feature", uid % 65536)
+
+
+def test_policy_blocker_and_actions():
+    env, source = _with_builder()
+    snap = env.observe()
+    assert any(b.kind == "policy_needed" for b in snap.blockers)
+    gov = snap.government
+    assert gov.current == "chiefdom" and [s.type for s in gov.slots] == ["economic", "military"]
+    assert set(gov.unlocked) == {"discipline", "urban_planning", "god_king"}
+    fits = {(a.slot, a.policy) for a in snap.legal_actions if isinstance(a, SetPolicy)}
+    assert fits == {(0, "urban_planning"), (0, "god_king"), (1, "discipline")}
+    _, r = env.step(SetPolicy(slot=0, policy="urban_planning"))
+    assert r.ok and source.calls[-1] == ("set_policies", {0: "POLICY_URBAN_PLANNING"})
+    env.step(SetPolicy(slot=1, policy="discipline"))
+    snap = env.observe()
+    assert not any(b.kind == "policy_needed" for b in snap.blockers)
+    assert [s.policy for s in snap.government.slots] == ["urban_planning", "discipline"]
+
+
+def test_a_slot_blocker_with_nothing_to_slot_does_not_deadlock():
+    env, source = _with_builder()
+    source.slots = ["POLICY_URBAN_PLANNING", "POLICY_DISCIPLINE"]
+    source.considered = True
+    real = source.end_turn_blockers
+
+    async def stale():
+        return [*await real(), ("ENDTURN_BLOCKING_FILL_CIVIC_SLOT", "Fill Policy Slot")]
+
+    source.end_turn_blockers = stale
+    env.backend.refresh()
+    snap = env.observe()
+    assert not any(b.kind == "policy_needed" for b in snap.blockers)
+    assert any(b.kind == "other" and "fill_civic_slot" in b.message for b in snap.blockers)
+
+
+def test_government_change_and_keep():
+    env, source = _with_builder()
+    source.slots = ["POLICY_URBAN_PLANNING", "POLICY_DISCIPLINE"]
+    source.turn = 6
+    env.backend.refresh()
+    snap = env.observe()
+    assert any(b.kind == "policy_needed" for b in snap.blockers)
+    assert SetGovernment(government="oligarchy") in snap.legal_actions
+    assert SetGovernment(government="chiefdom") in snap.legal_actions  # keep
+    _, r = env.step(SetGovernment(government="chiefdom"))
+    assert r.ok and source.calls[-1] == ("consider_government_change",)
+    assert not any(b.kind == "policy_needed" for b in env.observe().blockers)
+    assert SetGovernment(government="chiefdom") not in env.observe().legal_actions
+    _, r = env.step(SetGovernment(government="oligarchy"))
+    assert r.ok and source.calls[-1] == ("change_government", "GOVERNMENT_OLIGARCHY")
+    snap = env.observe()
+    assert snap.government.current == "oligarchy" and len(snap.government.slots) == 3
+
+
+def test_a_refused_policy_is_a_failed_step():
+    env, source = _with_builder()
+    snap = env.observe()
+    legal = SetPolicy(slot=0, policy="god_king")
+    assert legal in snap.legal_actions
+    source.slots[1] = "POLICY_GOD_KING"  # the game changed under us
+    _, r = env.step(legal)
+    assert not r.ok and "CANNOT_SLOT" in r.error
+
+
+def test_greedy_plays_the_scripted_game_with_builders_and_policies():
+    env, source = make()
+    env.backend.max_turns = 14
+    snap = env.reset()
+    agent = GreedyAgent()
+    steps = 0
+    while not snap.done and steps < 600:
+        snap, r = env.step(agent.act(snap).action)
+        assert r.ok, r.error
+        steps += 1
+    called = {c[0] for c in source.calls}
+    assert {"set_policies", "improve_tile"} <= called
+    assert "change_government" in called or "consider_government_change" in called

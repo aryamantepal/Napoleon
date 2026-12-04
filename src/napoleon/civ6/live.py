@@ -247,6 +247,27 @@ class LiveSource:
         )
         return [int(line.split("|")[1]) for line in lines if line.startswith("READY|")]
 
+    async def available_governments(self) -> list[tuple[str, bool]]:
+        """Unlocked governments as ``(GOVERNMENT_*, is_current)``, from civ6-mcp's own query.
+
+        Unverified on the base game: it reads ``GameInfo.Government_SlotCounts``.
+        """
+        lines = await self._gs.conn.execute_write(self._lq.build_available_governments_query())
+        out = []
+        for line in lines:
+            parts = line.split("|")
+            if parts[0] == "GOV" and len(parts) >= 4:
+                out.append((parts[1], parts[3] == "CURRENT"))
+        return out
+
+    async def consider_government_change(self) -> str:
+        """Dismiss the "consider a government change" blocker, the way civ6-mcp's end_turn does."""
+        await self._gs.conn.execute_write(
+            "Players[Game.GetLocalPlayer()]:GetCulture():SetGovernmentChangeConsidered(true) "
+            f'print("OK") print("{self._lq.SENTINEL}")'
+        )
+        return "OK:GOVERNMENT_CHANGE_CONSIDERED"
+
     async def run_lua(self, code: str, *, core: bool = False) -> list[str]:
         """Run Lua and return its printed lines (``core`` picks the GameCore state)."""
         conn = self._gs.conn

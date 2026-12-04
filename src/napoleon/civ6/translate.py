@@ -30,10 +30,16 @@ from napoleon.schema import (
     Contact,
     Coord,
     EndTurn,
+    Government,
+    ImproveTile,
     MoveUnit,
     Player,
+    PolicySlot,
+    RemoveFeature,
     ResearchState,
     SetCivic,
+    SetGovernment,
+    SetPolicy,
     SetProduction,
     SetResearch,
     Snapshot,
@@ -48,6 +54,7 @@ UNKNOWN_OWNER = -1
 DEFAULT_MAX_TURNS = 500
 IMPASSABLE_FOR_LAND = ("ocean", "coast")
 PRODUCIBLE = ("UNIT", "BUILDING")
+REMOVABLE_FEATURES = ("forest", "jungle", "marsh")
 
 
 @dataclass
@@ -62,6 +69,8 @@ class RawState:
     blockers: list[tuple[str, str]] = field(default_factory=list)
     ready_units: list[int] = field(default_factory=list)
     game_over: Any | None = None
+    policies: Any | None = None  # civ6-mcp's GovernmentStatus
+    governments: list[tuple[str, bool]] = field(default_factory=list)  # (type, is_current)
 
 
 @dataclass
@@ -72,6 +81,10 @@ class Lookup:
     techs: dict[str, str] = field(default_factory=dict)
     civics: dict[str, str] = field(default_factory=dict)
     foreign_units: set[Coord] = field(default_factory=set)
+    policies: dict[str, str] = field(default_factory=dict)
+    governments: dict[str, str] = field(default_factory=dict)
+    policy_kinds: dict[str, str] = field(default_factory=dict)  # policy -> slot type
+    government: str | None = None  # the current government's short name
 
 
 def coord(obj: Any) -> Coord:
@@ -114,6 +127,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             feature=short(t.feature),
             resource=short(t.resource),
             river=bool(getattr(t, "is_river", False)),
+            improvement=short(getattr(t, "improvement", None)),
             owner=_owner(t.owner_id),
             visible=visible,
         )
@@ -141,6 +155,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             hp=round(100 * u.health / u.max_health) if u.max_health else 100,
             moves_left=int(u.moves_remaining),
             max_moves=int(u.max_moves),
+            charges=int(getattr(u, "build_charges", 0) or 0),
         )
         for u in sorted(raw.units, key=lambda u: u.unit_id)
     ) + tuple(sorted(foreign, key=lambda u: u.id))
@@ -205,8 +220,11 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             if o.category in PRODUCIBLE and name and not getattr(o, "is_repair", False):
                 look.production[(city_id, name)] = (o.category, o.item_name)
 
-    blockers = _blockers(raw, cities)
-    legal = _legal(units, me, tiles, look, blockers)
+    government = _government(raw, look)
+    policy_moves = _policy_actions(government, look)
+    empty = {s.index for s in government.slots if s.policy is None}
+    blockers = _blockers(raw, cities, any(m.slot in empty for m in policy_moves))
+    legal = _legal(units, me, tiles, look, blockers, raw, government, policy_moves)
     limit = max_turns or getattr(ov, "max_turns", 0) or DEFAULT_MAX_TURNS
     done = raw.game_over is not None or ov.turn > limit
 
@@ -218,6 +236,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
         units=units,
         tech=tech_state,
         civics=civic_state,
+        government=government,
         contacts=contacts,
         tiles=tuple(tiles[c] for c in sorted(tiles, key=lambda c: (c.q, c.r))),
         blockers=blockers,
@@ -243,7 +262,58 @@ def _research(current: str, options: list[Any], type_field: str) -> ResearchStat
     )
 
 
-def _blockers(raw: RawState, cities: tuple[City, ...]) -> tuple[Blocker, ...]:
+def _government(raw: RawState, look: Lookup) -> Government:
+    """Government, slots and policies from ``get_policies``. civ6-mcp lists only policies
+    that fit a slot now, so ``unlocked`` is the slotted ones plus those."""
+    status = raw.policies
+    if status is None:
+        return Government()
+    slots = tuple(
+        PolicySlot(
+            index=s.slot_index,
+            type=short(s.slot_type) or s.slot_type,
+            policy=short(s.current_policy),
+        )
+        for s in status.slots
+    )
+    for p in status.available_policies:
+        look.policies[short(p.policy_type)] = p.policy_type
+        look.policy_kinds[short(p.policy_type)] = short(p.slot_type) or "wildcard"
+    for s in status.slots:
+        if s.current_policy:
+            look.policies[short(s.current_policy)] = s.current_policy
+    look.government = short(status.government_type)
+    for kind, _ in raw.governments:
+        look.governments[short(kind)] = kind
+    unlocked = tuple(
+        dict.fromkeys(
+            [s.policy for s in slots if s.policy]
+            + [short(p.policy_type) for p in status.available_policies]
+        )
+    )
+    others = tuple(short(k) for k, current in raw.governments if not current)
+    return Government(current=look.government, slots=slots, unlocked=unlocked, available=others)
+
+
+def _policy_actions(gov: Government, look: Lookup) -> list[SetPolicy]:
+    """Put an unslotted policy in any slot of its type; wildcard slots take any type."""
+    kinds = {p: _slot_kind(p, look) for p in gov.unlocked}
+    held = {s.policy for s in gov.slots}
+    return [
+        SetPolicy(slot=s.index, policy=p)
+        for s in gov.slots
+        for p in gov.unlocked
+        if p not in held and p != s.policy and s.type in (kinds[p], "wildcard")
+    ]
+
+
+def _slot_kind(policy: str, look: Lookup) -> str:
+    return look.policy_kinds.get(policy, "wildcard")
+
+
+def _blockers(
+    raw: RawState, cities: tuple[City, ...], can_slot: bool = False
+) -> tuple[Blocker, ...]:
     out: list[Blocker] = []
     for kind, message in raw.blockers:
         if kind == "ENDTURN_BLOCKING_UNITS":
@@ -260,6 +330,10 @@ def _blockers(raw: RawState, cities: tuple[City, ...]) -> tuple[Blocker, ...]:
             out.append(Blocker(kind="research_needed", message=message))
         elif kind == "ENDTURN_BLOCKING_CIVIC":
             out.append(Blocker(kind="civic_needed", message=message))
+        elif kind == "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" and can_slot:
+            out.append(Blocker(kind="policy_needed", message=message or "fill a policy slot"))
+        elif kind == "ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE":
+            out.append(Blocker(kind="policy_needed", message=message or "consider a government"))
         else:
             label = kind.removeprefix("ENDTURN_BLOCKING_").lower()
             out.append(Blocker(kind="other", message=f"{label}: {message}" if message else label))
@@ -272,8 +346,16 @@ def _legal(
     tiles: dict[Coord, Tile],
     look: Lookup,
     blockers: tuple[Blocker, ...] = (),
+    raw: RawState | None = None,
+    government: Government | None = None,
+    policy_moves: list[SetPolicy] | None = None,
 ) -> tuple[Action, ...]:
     acts: list[Action] = []
+    raw = raw or RawState(overview=None, units=[], cities=[], tech=None)
+    improvements = {
+        u.unit_id: tuple(short(i) for i in (getattr(u, "valid_improvements", None) or ()))
+        for u in raw.units
+    }
     for u in units:
         if u.owner != me or u.moves_left <= 0:
             continue
@@ -289,10 +371,23 @@ def _legal(
             acts.append(UnitCommand(unit_id=u.id, command="fortify"))
         if u.type == "settler":
             acts.append(UnitCommand(unit_id=u.id, command="found_city"))
+        if u.type == "builder" and u.charges > 0:
+            here = tiles.get(u.coord)
+            acts += [ImproveTile(unit_id=u.id, improvement=i) for i in improvements.get(u.id, ())]
+            if here is not None and here.feature in REMOVABLE_FEATURES:
+                acts.append(RemoveFeature(unit_id=u.id))
     for city_id, name in sorted(look.production):
         acts.append(SetProduction(city_id=city_id, item=name))
     acts += [SetResearch(tech=t) for t in sorted(look.techs)]
     acts += [SetCivic(civic=c) for c in sorted(look.civics)]
+    acts += policy_moves or []
+    if government is not None:
+        acts += [SetGovernment(government=g) for g in government.available]
+        considering = any(
+            k == "ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE" for k, _ in raw.blockers
+        )
+        if considering and government.current:
+            acts.append(SetGovernment(government=government.current or ""))
     # As in the fake game, end_turn is legal iff no blocker other than "other" stands.
     # "other" (pantheon, unknown kinds) has no matching action, so it never hides end_turn.
     if all(b.kind == "other" for b in blockers):
