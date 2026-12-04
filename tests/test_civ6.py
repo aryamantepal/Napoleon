@@ -89,6 +89,20 @@ def test_mountains_are_not_legal_moves():
     assert not mountains & moves
 
 
+def test_moves_never_stack_two_units_of_one_class():
+    from napoleon.civ6.translate import _formation
+
+    env, _ = make()
+    snap = env.reset()
+    mine = [u for u in snap.units if u.owner == snap.player.id]
+    by_id = {u.id: u for u in mine}
+    held = {(_formation(u.type), u.coord) for u in mine}
+    for a in snap.legal_actions:
+        if isinstance(a, MoveUnit):
+            kind = _formation(by_id[a.unit_id].type)
+            assert kind is None or (kind, a.to) not in held
+
+
 def test_actions_map_onto_civ6_mcp_calls():
     env, source = make()
     snap = env.reset()

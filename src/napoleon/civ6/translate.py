@@ -106,6 +106,13 @@ def _owner(owner_id: int) -> int | None:
     return None if owner_id is None or owner_id < 0 else owner_id
 
 
+def _formation(unit_type: str) -> str | None:
+    """The stacking class a unit takes up on its tile, or None for traders."""
+    if unit_type == "trader":
+        return None
+    return "civilian" if unit_type in ("settler", "builder") else "military"
+
+
 def _passable(tile: Tile) -> bool:
     return tile.terrain not in IMPASSABLE_FOR_LAND and "mountain" not in tile.terrain
 
@@ -398,6 +405,11 @@ def _legal(
         u.unit_id: tuple(short(i) for i in (getattr(u, "valid_improvements", None) or ()))
         for u in raw.units
     }
+    # Civ VI allows one civilian and one military unit per tile; traders stack freely.
+    taken: dict[str, set[Coord]] = {"civilian": set(), "military": set()}
+    for u in units:
+        if u.owner == me and _formation(u.type):
+            taken[_formation(u.type)].add(u.coord)
     for u in units:
         if u.owner != me or u.moves_left <= 0:
             continue
@@ -406,6 +418,8 @@ def _legal(
             if tile is None or not _passable(tile):
                 continue
             if n in look.foreign_units and u.type in ("settler", "builder", "trader"):
+                continue
+            if _formation(u.type) and n in taken[_formation(u.type)]:
                 continue
             acts.append(MoveUnit(unit_id=u.id, to=n))
         acts.append(UnitCommand(unit_id=u.id, command="skip"))

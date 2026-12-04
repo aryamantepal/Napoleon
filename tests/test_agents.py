@@ -73,3 +73,11 @@ def test_cli_max_steps_stops_a_run(tmp_path, capsys):
     capsys.readouterr()
     run = load_run(out)
     assert run.footer.reason == "step_limit" and len(run.steps) == 7
+
+
+def test_civ6_water_and_mountains_are_not_city_sites():
+    from napoleon.sites import can_settle
+
+    assert not can_settle("coast") and not can_settle("lake") and not can_settle("ocean")
+    assert not can_settle("mountains") and not can_settle("grass_mountain")
+    assert can_settle("grass") and can_settle("plains_hills")

@@ -11,8 +11,8 @@ from collections.abc import Callable
 from napoleon.agents.prompting import action_json
 from napoleon.hexgrid import distance
 from napoleon.schema import Coord, Snapshot
+from napoleon.sites import can_settle
 
-BAD_SITES = {"ocean", "mountains"}
 MIN_CITY_DISTANCE = 3
 
 TOOL_DOCS = """\
@@ -167,7 +167,7 @@ class SnapshotTools:
         sites = [
             t
             for t in self.snap.tiles
-            if t.terrain not in BAD_SITES
+            if can_settle(t.terrain)
             and t.owner is None
             and all(distance(t.coord, c) >= MIN_CITY_DISTANCE for c in cities)
         ]

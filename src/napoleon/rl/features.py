@@ -22,7 +22,7 @@ from napoleon.schema import (
     Snapshot,
     UnitCommand,
 )
-from napoleon.sites import GOOD_SITE, MAX_VALUE, site_value
+from napoleon.sites import GOOD_SITE, MAX_VALUE, can_settle, site_value
 
 VERSION = 2  # 2: site quality for found_city and moves; settlers steer to good sites
 TYPES = ("move_unit", "unit_command", "set_production", "set_research", "set_civic", "end_turn")
@@ -48,7 +48,6 @@ NAMES = (
     "political_philosophy",
 )
 GOOD_TERRAIN = {"grassland", "plains", "hills"}
-BAD_SITES = {"ocean", "mountains"}
 MIN_CITY_DISTANCE = 3
 
 N_ACTION = len(TYPES) + len(COMMANDS) + 2 + 8 + len(NAMES) + 2
@@ -76,7 +75,7 @@ def _sites(snap: Snapshot, mine_cities: Sequence[Coord], terrain: dict[Coord, st
     sites = {
         t.coord
         for t in snap.tiles
-        if t.terrain not in BAD_SITES
+        if can_settle(t.terrain)
         and t.owner is None
         and all(distance(t.coord, c) >= MIN_CITY_DISTANCE for c in mine_cities)
         and all(distance(t.coord, f) >= 4 for f in foreign)

@@ -30,9 +30,8 @@ from napoleon.schema import (
     Unit,
     UnitCommand,
 )
-from napoleon.sites import GOOD_SITE, site_value, terrain_map
+from napoleon.sites import GOOD_SITE, can_settle, site_value, terrain_map
 
-BAD_SITES = {"ocean", "mountains"}
 REACH = 4  # how far a settler on poor land will walk to a good site
 PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
 SPACING = 4  # Civ VI refuses a city within 3 tiles of another, so sites keep 4 apart
@@ -239,7 +238,7 @@ class GreedyAgent:
         sites = [
             t.coord
             for t in snap.tiles
-            if t.terrain not in BAD_SITES
+            if can_settle(t.terrain)
             and t.owner is None
             and all(distance(t.coord, c.coord) >= SPACING for c in snap.cities)
             and all(distance(t.coord, f) >= 4 for f in foreign)
@@ -295,7 +294,7 @@ class GreedyAgent:
     def _job_value(self, snap: Snapshot, tile: Tile) -> float:
         """How worth a builder's visit an owned, unimproved tile is, from what the snapshot
         shows. It is a guess: the legal actions say what the rules allow on arrival."""
-        if tile.owner != snap.player.id or tile.improvement or tile.terrain in BAD_SITES:
+        if tile.owner != snap.player.id or tile.improvement or not can_settle(tile.terrain):
             return 0.0
         if any(c.coord == tile.coord for c in snap.cities):
             return 0.0
