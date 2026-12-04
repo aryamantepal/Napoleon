@@ -389,3 +389,13 @@ def test_moves_never_enter_foreign_borders():
     for a in snap.legal_actions:
         if isinstance(a, MoveUnit):
             assert tiles[a.to].owner in (None, snap.player.id)
+
+
+def test_wonders_are_not_offered_without_a_tile():
+    from types import SimpleNamespace as NS
+
+    from napoleon.civ6.translate import _is_wonder
+
+    assert _is_wonder(NS(category="BUILDING", gold_cost=-1))
+    assert not _is_wonder(NS(category="BUILDING", gold_cost=120))
+    assert not _is_wonder(NS(category="UNIT", gold_cost=-1))

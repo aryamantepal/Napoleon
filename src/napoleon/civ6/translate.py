@@ -116,6 +116,15 @@ def _owner(owner_id: int) -> int | None:
     return None if owner_id is None or owner_id < 0 else owner_id
 
 
+def _is_wonder(option: Any) -> bool:
+    """A world wonder: a building that can't be bought with gold.
+
+    civ6-mcp's production list has no wonder flag. Every ordinary building can be
+    bought; wonders never can, and starting one without a tile fails (MISSING_COORDS).
+    """
+    return option.category == "BUILDING" and getattr(option, "gold_cost", 0) == -1
+
+
 def _formation(unit_type: str) -> str | None:
     """The stacking class a unit takes up on its tile, or None for traders."""
     if unit_type == "trader":
@@ -251,6 +260,8 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
         for o in options:
             name = short(o.item_name)
             if o.category in PRODUCIBLE and name and not getattr(o, "is_repair", False):
+                if _is_wonder(o):
+                    continue  # needs a placement tile, which isn't wired for wonders yet
                 look.production[(city_id, name)] = (o.category, o.item_name)
 
     _district_lookup(raw, look)
