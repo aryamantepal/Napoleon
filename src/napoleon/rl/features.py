@@ -12,7 +12,6 @@ from collections.abc import Collection, Iterable, Sequence
 
 import numpy as np
 
-from napoleon.fake.game import CIVICS, PRODUCTION, TECHS
 from napoleon.hexgrid import distance
 from napoleon.schema import (
     Coord,
@@ -28,7 +27,26 @@ from napoleon.sites import GOOD_SITE, MAX_VALUE, site_value
 VERSION = 2  # 2: site quality for found_city and moves; settlers steer to good sites
 TYPES = ("move_unit", "unit_command", "set_production", "set_research", "set_civic", "end_turn")
 COMMANDS = ("fortify", "skip", "found_city")
-NAMES = (*PRODUCTION, *TECHS, *CIVICS)
+# The vocabulary the shipped checkpoints were trained on. Builders, policies, improvements and
+# the later techs are not in it, so their actions get the global features and no name feature:
+# a neutral row, never a crash.
+NAMES = (
+    "warrior",
+    "settler",
+    "monument",
+    "granary",
+    "library",
+    "pottery",
+    "mining",
+    "writing",
+    "bronze_working",
+    "currency",
+    "mathematics",
+    "code_of_laws",
+    "craftsmanship",
+    "early_empire",
+    "political_philosophy",
+)
 GOOD_TERRAIN = {"grassland", "plains", "hills"}
 BAD_SITES = {"ocean", "mountains"}
 MIN_CITY_DISTANCE = 3
@@ -110,6 +128,9 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
     base_site = base_name + len(NAMES)
     for i, a in enumerate(snap.legal_actions):
         row = rows[i]
+        if a.type not in TYPES:  # a newer action type: neutral row, no type or cross features
+            type_ix[i] = -1
+            continue
         type_ix[i] = TYPES.index(a.type)
         row[type_ix[i]] = 1.0
         if isinstance(a, UnitCommand | MoveUnit):
@@ -137,13 +158,18 @@ def step_features(snap: Snapshot) -> tuple[np.ndarray, np.ndarray]:
                 if u.type == "settler":
                     row[base_site + 1] = min(site_value(tiles, to) / MAX_VALUE, 1.0)
         elif isinstance(a, SetProduction):
-            row[base_name + name_ix[a.item]] = 1.0
+            if a.item in name_ix:
+                row[base_name + name_ix[a.item]] = 1.0
         elif isinstance(a, SetResearch):
-            row[base_name + name_ix[a.tech]] = 1.0
-        elif isinstance(a, SetCivic):
+            if a.tech in name_ix:
+                row[base_name + name_ix[a.tech]] = 1.0
+        elif isinstance(a, SetCivic) and a.civic in name_ix:
             row[base_name + name_ix[a.civic]] = 1.0
-    cross = (np.eye(len(TYPES))[type_ix][:, :, None] * g[None, None, :]).reshape(len(rows), -1)
+    onehot = np.zeros((len(rows), len(TYPES)))
+    known = type_ix >= 0
+    onehot[known, type_ix[known]] = 1.0
+    cross = (onehot[:, :, None] * g[None, None, :]).reshape(len(rows), -1)
     phi = np.concatenate([rows, np.broadcast_to(g, (len(rows), N_GLOBAL)), cross], axis=1)
-    counts = np.bincount(type_ix, minlength=len(TYPES)) / max(1, len(rows))
+    counts = np.bincount(type_ix[known], minlength=len(TYPES)) / max(1, len(rows))
     state = np.concatenate([g, counts, [min(len(rows), 60) / 60, 1.0]])
     return phi, state

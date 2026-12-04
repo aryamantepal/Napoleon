@@ -7,14 +7,24 @@ from collections.abc import Awaitable, Mapping
 from typing import Any, TypeVar
 
 from napoleon.civ6.coords import axial_to_offset
-from napoleon.civ6.names import civic_type, tech_type
+from napoleon.civ6.names import (
+    civic_type,
+    government_type,
+    improvement_type,
+    policy_type,
+    tech_type,
+)
 from napoleon.civ6.source import Civ6Source, is_error, unit_index
 from napoleon.civ6.translate import Lookup, RawState, translate
 from napoleon.schema import (
     Action,
     EndTurn,
+    ImproveTile,
     MoveUnit,
+    RemoveFeature,
     SetCivic,
+    SetGovernment,
+    SetPolicy,
     SetProduction,
     SetResearch,
     Snapshot,
@@ -106,7 +116,7 @@ class Civ6Backend:
             result = self.run(self._dispatch(action))
         finally:
             self._snap = None
-        if is_error(result):
+        if is_error(result) or "SILENT_FAILURE" in result:
             return StepResult(ok=False, error=_clip(result))
         after = self.snapshot()
         return StepResult(
@@ -128,6 +138,8 @@ class Civ6Backend:
         blockers = await s.end_turn_blockers()
         ready = await s.ready_unit_ids()
         game_over = await s.check_game_over()
+        policies = await s.get_policies()
+        governments = await s.available_governments()
 
         centers: dict[tuple[int, int], int] = {}
         for c in cities:
@@ -150,6 +162,8 @@ class Civ6Backend:
             blockers=blockers,
             ready_units=ready,
             game_over=game_over,
+            policies=policies,
+            governments=governments,
         )
 
     # Actions ---------------------------------------------------------------------
@@ -175,6 +189,19 @@ class Civ6Backend:
                 return await s.set_research(self._lookup.techs.get(t, tech_type(t)))
             case SetCivic(civic=c):
                 return await s.set_civic(self._lookup.civics.get(c, civic_type(c)))
+            case ImproveTile(unit_id=uid, improvement=name):
+                return await s.improve_tile(unit_index(uid), improvement_type(name))
+            case RemoveFeature(unit_id=uid):
+                return await s.remove_feature(unit_index(uid))
+            case SetPolicy(slot=slot, policy=name):
+                full = self._lookup.policies.get(name, policy_type(name))
+                return await s.set_policies({slot: full})
+            case SetGovernment(government=name):
+                if name == self._lookup.government:
+                    return await s.consider_government_change()
+                return await s.change_government(
+                    self._lookup.governments.get(name, government_type(name))
+                )
             case EndTurn():
                 return await s.end_turn()
         raise TypeError(f"unsupported action {action!r}")
