@@ -64,10 +64,15 @@ def terrain_map(snap: Snapshot) -> dict[Coord, str]:
 def land_steps(snap: Snapshot, start: Coord, avoid: Collection[Coord] = ()) -> dict[Coord, int]:
     """Steps from ``start`` to every known land tile reachable over known land.
 
-    Water and mountains block; so do tiles in ``avoid``. Movement costs (hills, woods) are
-    ignored: this is for choosing a reachable target and a direction, not timing.
+    Water, mountains and foreign borders block; so do tiles in ``avoid``. Movement costs
+    (hills, woods) are ignored: this picks a reachable target and a direction, not timing.
     """
-    land = {t.coord for t in snap.tiles if can_settle(t.terrain)} - set(avoid)
+    me = snap.player.id if getattr(snap, "player", None) is not None else None
+    land = {
+        t.coord
+        for t in snap.tiles
+        if can_settle(t.terrain) and getattr(t, "owner", None) in (None, me)
+    } - set(avoid)
     land.add(start)
     steps = {start: 0}
     frontier = [start]
