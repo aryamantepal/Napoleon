@@ -266,9 +266,8 @@ class ScriptedSource:
         ]
         for u in self.units.values():
             if u.unit_type == "UNIT_TRADER" and u.unit_index not in self.routes:
-                traders.append(
-                    NS(unit_id=u.unit_index, x=u.x, y=u.y, has_moves=True, on_route=False)
-                )
+                # Like the live game: TraderInfo carries the full unit id, not the index.
+                traders.append(NS(unit_id=u.unit_id, x=u.x, y=u.y, has_moves=True, on_route=False))
         return NS(
             capacity=self.trade_capacity,
             active_count=len(self.routes),
