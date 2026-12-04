@@ -1,4 +1,4 @@
-"""A small, safe skill language for macro-plans over the six actions.
+"""A small, safe skill language for macro-plans over the typed actions.
 
 A skill is data, not code. It has a name, a description, typed parameters and an ordered
 list of rules. Running a skill never executes anything the model wrote: each step looks at

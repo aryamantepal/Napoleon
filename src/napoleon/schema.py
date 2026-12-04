@@ -151,7 +151,7 @@ BlockerKind = Literal[
 class Blocker(_Model):
     """Something the player must resolve before the turn can end.
 
-    ``other`` covers what real Civ VI can ask for that the six actions can't answer, such
+    ``other`` covers what real Civ VI can ask for that the typed actions can't answer, such
     as a pantheon or a governor. It never stops ``EndTurn`` in ``CivEnv``; the backend
     either clears it or refuses the end of turn with a reason.
     """
