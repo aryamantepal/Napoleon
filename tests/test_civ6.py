@@ -116,9 +116,10 @@ def test_actions_map_onto_civ6_mcp_calls():
     kinds = {b.kind for b in snap.blockers}
     assert {"city_needs_production", "research_needed", "civic_needed"} <= kinds
 
-    # Districts need a tile, so they are not offered.
-    items = {a.item for a in snap.legal_actions if isinstance(a, SetProduction)}
-    assert items == {"warrior", "settler", "builder", "monument"}
+    # A district is offered with a tile, never without one.
+    sets = [a for a in snap.legal_actions if isinstance(a, SetProduction)]
+    assert {a.item for a in sets if a.at is None} == {"warrior", "settler", "builder", "monument"}
+    assert {a.item for a in sets if a.at is not None} == {"campus"}
     env.step(SetProduction(city_id=city.id, item="monument"))
     assert source.calls[-1] == ("set_city_production", city.id, "BUILDING", "BUILDING_MONUMENT")
     env.step(SetResearch(tech="pottery"))

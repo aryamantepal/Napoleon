@@ -13,6 +13,7 @@ from napoleon.civ6.names import (
     government_type,
     improvement_type,
     policy_type,
+    short,
     tech_type,
 )
 from napoleon.civ6.source import Civ6Source, is_error, unit_index
@@ -48,6 +49,8 @@ DEFAULT_SAVES: dict[str, str] = {
 }
 GROUND_CONTROL_TURNS = 330  # CivBench's turn budget at Quick speed
 
+# Districts that get placement reads: the goal districts greedy builds, and two more.
+PLACED_DISTRICTS = ("campus", "commercial_hub", "industrial_zone", "holy_site")
 CITY_SIGHT = 3
 UNIT_SIGHT = 2
 MAX_EVENT_CHARS = 2000
@@ -83,6 +86,8 @@ class Civ6Backend:
         self._snap: Snapshot | None = None
         self._lookup = Lookup()
         self._ready = False
+        self._placement_turn = 0
+        self._placement_cache: dict[tuple[int, str], list[Any]] = {}
 
     def run(self, coro: Awaitable[T]) -> T:
         return self.loop.run_until_complete(coro)
@@ -160,6 +165,7 @@ class Civ6Backend:
             tiles += await s.get_map_area(x, y, radius)
 
         production = {c.city_id: await s.list_city_production(c.city_id) for c in cities}
+        placements = await self._read_placements(cities, production, overview.turn)
         return RawState(
             overview=overview,
             units=units,
@@ -175,7 +181,39 @@ class Civ6Backend:
             governments=governments,
             trade=trade,
             trade_destinations=destinations,
+            placements=placements,
         )
+
+    async def _read_placements(
+        self, cities: list[Any], production: dict[int, list[Any]], turn: int
+    ) -> dict[int, dict[str, list[Any]]]:
+        """District placements, for cities with nothing in production only (the read costs a
+        game query per district, and production can only change then). Answers are kept for
+        the turn: the snapshot is read again after every action. A failed or refused read
+        (the Lua is unverified on the base game) drops that district, not the snapshot.
+        """
+        if turn != self._placement_turn:
+            self._placement_turn, self._placement_cache = turn, {}
+        out: dict[int, dict[str, list[Any]]] = {}
+        for c in cities:
+            if short(getattr(c, "currently_building", None)):
+                continue
+            for o in production.get(c.city_id, ()):
+                name = short(o.item_name)
+                if o.category != "DISTRICT" or getattr(o, "is_repair", False):
+                    continue
+                if name not in PLACED_DISTRICTS:
+                    continue
+                key = (c.city_id, name)
+                if key not in self._placement_cache:
+                    try:
+                        found = await self.source.get_district_advisor(c.city_id, o.item_name)
+                    except Exception:
+                        found = []
+                    self._placement_cache[key] = found if isinstance(found, list) else []
+                if self._placement_cache[key]:
+                    out.setdefault(c.city_id, {})[name] = self._placement_cache[key]
+        return out
 
     async def _read_trade(
         self, units: list[Any], cities: list[Any]
@@ -229,6 +267,10 @@ class Civ6Backend:
                 return result
             case UnitCommand(unit_id=uid, command="skip"):
                 return await s.skip_unit(unit_index(uid))
+            case SetProduction(city_id=cid, item=item, at=at) if at is not None:
+                category, name = self._lookup.districts[(cid, item)]
+                x, y = axial_to_offset(at)
+                return await s.set_city_production(cid, category, name, x, y)
             case SetProduction(city_id=cid, item=item):
                 category, name = self._lookup.production[(cid, item)]
                 return await s.set_city_production(cid, category, name)

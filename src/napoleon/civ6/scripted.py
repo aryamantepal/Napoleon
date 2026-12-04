@@ -66,6 +66,10 @@ class ScriptedSource:
         self.calls: list[tuple] = []
         self._barbarian_at = barbarian_at
         self.saves = {"napoleon_default": "default"}
+        self.advisor_calls: list[tuple[int, str]] = []
+        self.district_target: dict[int, tuple[int, int]] = {}
+        self.district_tiles: dict[tuple[int, int], str] = {}
+        self.advisor_error: str | None = None  # make get_district_advisor raise (base game)
         self.loaded: str | None = None
 
     # Lifecycle -------------------------------------------------------------------
@@ -222,6 +226,7 @@ class ScriptedSource:
                         is_river=x == 9,
                         is_coastal=False,
                         improvement=self.improved.get((x, y)),
+                        district=self.district_tiles.get((x, y)),
                         owner_id=self._owner(x, y),
                         visibility="visible",
                         units=units,
@@ -239,6 +244,7 @@ class ScriptedSource:
                 gold_cost=PURCHASE_FACTOR * k if c in ("UNIT", "BUILDING") else -1,
             )
             for c, n, k in PRODUCTION
+            if n not in self.cities[city_id].districts
         ]
 
     async def check_game_over(self) -> None:
@@ -381,6 +387,7 @@ class ScriptedSource:
             food_stored=0.0,
             currently_building="NONE",
             buildings=["BUILDING_PALACE"],
+            districts=["DISTRICT_CITY_CENTER"],
         )
         return f"FOUNDED|{u.x},{u.y}"
 
@@ -398,9 +405,54 @@ class ScriptedSource:
         self.orders.add(u.unit_id)
         return "SKIPPED"
 
-    async def set_city_production(self, city_id: int, item_type: str, item_name: str) -> str:
-        self.calls.append(("set_city_production", city_id, item_type, item_name))
+    async def get_district_advisor(self, city_id: int, district_type: str) -> list[NS] | str:
+        """Free land within two tiles of the city, ranked by mountains beside it."""
+        self.advisor_calls.append((city_id, district_type))
+        if self.advisor_error:
+            raise RuntimeError(self.advisor_error)
+        city = self.cities[city_id]
+        out = []
+        for y in range(city.y - 2, city.y + 3):
+            for x in range(city.x - 2, city.x + 3):
+                if (x, y) == (city.x, city.y) or not (0 < x < MAP_W - 1 and 0 < y < MAP_H - 1):
+                    continue
+                if "MOUNTAIN" in _terrain(x, y) or (x, y) in self.improved:
+                    continue
+                mountains = sum(
+                    "MOUNTAIN" in _terrain(nx, ny)
+                    for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))
+                )
+                out.append(
+                    NS(
+                        x=x,
+                        y=y,
+                        adjacency={"science": mountains},
+                        total_adjacency=mountains,
+                        terrain_desc=_terrain(x, y),
+                    )
+                )
+        out.sort(key=lambda p: (-p.total_adjacency, p.x, p.y))
+        return out or "ERR:NO_TILES|No valid placement tiles found"
+
+    async def set_city_production(
+        self,
+        city_id: int,
+        item_type: str,
+        item_name: str,
+        target_x: int | None = None,
+        target_y: int | None = None,
+    ) -> str:
+        if target_x is None:
+            self.calls.append(("set_city_production", city_id, item_type, item_name))
+        else:
+            self.calls.append(
+                ("set_city_production", city_id, item_type, item_name, target_x, target_y)
+            )
+        if item_type == "DISTRICT" and target_x is None:
+            return "Error: ERR:MISSING_COORDS|a district needs target_x and target_y"
         self.cities[city_id].currently_building = item_name
+        if target_x is not None:
+            self.district_target[city_id] = (target_x, target_y)
         return f"PRODUCING|{item_name}"
 
     async def purchase_item(
@@ -511,6 +563,11 @@ class ScriptedSource:
         for c in self.cities.values():
             if c.currently_building == "UNIT_BUILDER":
                 self.give_builder(c.x, c.y)
+                c.currently_building = "NONE"
+            elif c.currently_building.startswith("DISTRICT_") and c.city_id in self.district_target:
+                at = self.district_target.pop(c.city_id)
+                self.district_tiles[at] = c.currently_building
+                c.districts.append(c.currently_building)
                 c.currently_building = "NONE"
         self.turn += 1
         self.orders.clear()
