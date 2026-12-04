@@ -133,6 +133,7 @@ class DiploGameState:
         self.answers: list[tuple[int, str]] = []
         self.deals: list[tuple[int, bool]] = []
         self.ended = False
+        self.conn = SimpleNamespace(lua_states={})
 
     async def get_diplomacy_sessions(self):
         if len(self.answers) >= 2:
@@ -173,3 +174,38 @@ def test_end_turn_answers_first_meetings_and_deals_first():
 
 def test_diplomacy_refusal_counts_as_an_error():
     assert is_error("Cannot end turn: diplomacy encounter pending with Egypt (Cleopatra).")
+
+
+class AdvisorConn:
+    lua_states = {3: "InGame", 95: "AdvisorPopup"}
+
+    def __init__(self) -> None:
+        self.ran: list[tuple[int, str]] = []
+
+    async def execute_in_state(self, idx, code):
+        self.ran.append((idx, code))
+        return ["DISMISSED"]
+
+
+def test_dismiss_advisor_presses_ok_in_the_popup_state():
+    gs = SimpleNamespace(conn=AdvisorConn())
+    src = LiveSource(gs, lua=SimpleNamespace(SENTINEL="END"))
+    assert asyncio.run(src.dismiss_advisor())
+    idx, code = gs.conn.ran[0]
+    assert idx == 95 and "TutorialContinue" in code
+
+
+def test_end_turn_that_hangs_is_an_error():
+    gs = DiploGameState()
+
+    async def hang():
+        await asyncio.sleep(10)
+
+    gs.end_turn = hang
+    src = LiveSource(gs, lua=SimpleNamespace(SENTINEL="END"), end_turn_timeout=0.01)
+
+    async def no_blockers():
+        return []
+
+    src.end_turn_blockers = no_blockers
+    assert is_error(asyncio.run(src.end_turn()))
