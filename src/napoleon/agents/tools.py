@@ -22,7 +22,7 @@ Lookup tools (they never change the game; each call uses one lookup):
 - inspect_city {"city_id": int}: one city in detail, with what it can build
 - list_options {"type": str?, "unit_id": int?, "city_id": int?}: legal actions, optionally
   filtered by action type (move_unit, unit_command, set_production, improve_tile, remove_feature,
-  set_policy, set_government, make_trade_route, set_research, set_civic, end_turn) or by
+  set_policy, set_government, make_trade_route, purchase, set_research, set_civic, end_turn) or by
   unit or city
 - find_city_sites {"unit_id": int?}: known tiles where a city could go, nearest first
 - threats {}: foreign units near your cities and units
@@ -132,6 +132,9 @@ class SnapshotTools:
                 if getattr(a, "city_id", None) == cid and a.type == "set_production"
             ]
             out.append(f"can build: {', '.join(items) or 'nothing'}")
+            if city.purchase_costs:
+                prices = ", ".join(f"{i} {g}g" for i, g in sorted(city.purchase_costs.items()))
+                out.append(f"can buy with gold: {prices}")
         return "\n".join(out)
 
     def list_options(self, args: dict) -> str:
