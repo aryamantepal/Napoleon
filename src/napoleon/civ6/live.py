@@ -42,19 +42,35 @@ BASE_GAME_PRELUDE = (
     "return {GetCurrentEra = function() return era end, GetPlayerCurrentScore = zero, "
     "GetPlayerDarkAgeThreshold = zero, GetPlayerGoldenAgeThreshold = zero} end "
 )
-# Expansion-only methods called with no arguments, and what a guarded call returns.
-EXPANSION_METHODS = {"GetFavor": "0", "GetCulturalIdentity": "nil"}
-_EXPANSION_CALL = re.compile(r"\b(\w+):(" + "|".join(EXPANSION_METHODS) + r")\(\)")
+# Expansion-only methods and what a guarded call returns when the method is missing.
+EXPANSION_METHODS = {
+    "GetFavor": "0",
+    "GetCulturalIdentity": "nil",
+    "GetGrievancesAgainst": "0",
+}
+CALL_PRELUDE = (
+    "local function __napCall(o, m, d, ...) "
+    "local f = o[m] if f then return f(o, ...) end return d end "
+)
+_EXPANSION_CALL = re.compile(r"\b(\w+):(" + "|".join(EXPANSION_METHODS) + r")\((\)?)")
+
+
+def _guard(m: re.Match) -> str:
+    obj, method, closed = m[1], m[2], m[3]
+    head = f'__napCall({obj}, "{method}", {EXPANSION_METHODS[method]}'
+    return head + ")" if closed else head + ", "
 
 
 def base_game_lua(code: str) -> str:
     """Make civ6-mcp's Lua run on the base game, without the expansions."""
-    code = _EXPANSION_CALL.sub(
-        lambda m: f"({m[1]}.{m[2]} and {m[1]}:{m[2]}() or {EXPANSION_METHODS[m[2]]})", code
-    )
-    if "Game.GetEras()" in code:
-        code = BASE_GAME_PRELUDE + code.replace("Game.GetEras()", "__napEras()")
-    return code
+    prelude = ""
+    guarded = _EXPANSION_CALL.sub(_guard, code)
+    if guarded != code:
+        prelude += CALL_PRELUDE
+    if "Game.GetEras()" in guarded:
+        prelude += BASE_GAME_PRELUDE
+        guarded = guarded.replace("Game.GetEras()", "__napEras()")
+    return prelude + guarded
 
 
 class BaseGameConnection:
@@ -74,6 +90,41 @@ class BaseGameConnection:
 
     async def execute_in_state(self, state: Any, code: str, *args: Any, **kwargs: Any) -> Any:
         return await self._conn.execute_in_state(state, base_game_lua(code), *args, **kwargs)
+
+
+# Policies the stopgap slots first, best first; anything else of the right type follows.
+POLICY_PREFERENCE = (
+    "POLICY_URBAN_PLANNING",
+    "POLICY_ILKUM",
+    "POLICY_GOD_KING",
+    "POLICY_COLONIZATION",
+    "POLICY_NATURAL_PHILOSOPHY",
+    "POLICY_RATIONALISM",
+    "POLICY_DISCIPLINE",
+    "POLICY_AGOGE",
+    "POLICY_CONSCRIPTION",
+)
+
+
+def pick_policies(status: Any) -> dict[int, str]:
+    """Fill each empty slot with the most preferred unused policy that fits it."""
+    rank = {p: i for i, p in enumerate(POLICY_PREFERENCE)}
+    used = {s.current_policy for s in status.slots if s.current_policy}
+    picks: dict[int, str] = {}
+    for slot in status.slots:
+        if slot.current_policy:
+            continue
+        fits = [
+            p
+            for p in status.available_policies
+            if p.policy_type not in used
+            and (slot.slot_type == "SLOT_WILDCARD" or p.slot_type == slot.slot_type)
+        ]
+        if fits:
+            best = min(fits, key=lambda p: rank.get(p.policy_type, len(rank)))
+            picks[slot.slot_index] = best.policy_type
+            used.add(best.policy_type)
+    return picks
 
 
 # Starts a load of save {name} (with or without .Civ6Save). The list arrives as an
@@ -170,6 +221,20 @@ class LiveSource:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._gs, name)
+
+    async def end_turn(self) -> str:
+        """End the turn, first filling empty policy slots if the game demands it.
+
+        A stopgap until agents choose policies themselves: Napoleon has no policy
+        action yet, so ``ENDTURN_BLOCKING_FILL_CIVIC_SLOT`` would block every turn.
+        """
+        blockers = await self.end_turn_blockers()
+        if any(kind == "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" for kind, _ in blockers):
+            assignments = pick_policies(await self._gs.get_policies())
+            if assignments:
+                await self._gs.set_policies(assignments)
+        result: str = await self._gs.end_turn()
+        return result
 
     async def end_turn_blockers(self) -> list[tuple[str, str]]:
         lines = await self._gs.conn.execute_write(self._lq.build_end_turn_blocking_query())

@@ -3,7 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 
-from napoleon.civ6.live import LiveSource, base_game_lua
+from napoleon.civ6.live import LiveSource, base_game_lua, pick_policies
 from napoleon.civ6.source import is_error
 
 
@@ -80,8 +80,9 @@ def test_end_turn_refusals_count_as_errors():
 def test_base_game_lua_guards_expansion_calls():
     code = "local favor = p:GetFavor()\nlocal cult = c:GetCulturalIdentity()\nprint(1)"
     out = base_game_lua(code)
-    assert "(p.GetFavor and p:GetFavor() or 0)" in out
-    assert "(c.GetCulturalIdentity and c:GetCulturalIdentity() or nil)" in out
+    assert '__napCall(p, "GetFavor", 0)' in out
+    assert '__napCall(c, "GetCulturalIdentity", nil)' in out
+    assert out.splitlines()[0].startswith("local function __napCall")
     assert out.count("\n") == code.count("\n")
 
 
@@ -96,3 +97,30 @@ def test_base_game_lua_shims_eras_on_the_first_line():
 def test_base_game_lua_leaves_other_code_alone():
     code = "print(p:GetScore())"
     assert base_game_lua(code) == code
+
+
+def test_base_game_lua_guards_expansion_calls_with_arguments():
+    out = base_game_lua("local g = pDiplo:GetGrievancesAgainst(i)")
+    assert out.endswith('local g = __napCall(pDiplo, "GetGrievancesAgainst", 0, i)')
+
+
+def test_pick_policies_fills_empty_slots_by_preference_and_type():
+    def slot(i, kind, cur=None):
+        return SimpleNamespace(slot_index=i, slot_type=kind, current_policy=cur)
+
+    def pol(name, kind):
+        return SimpleNamespace(policy_type=name, slot_type=kind)
+
+    status = SimpleNamespace(
+        slots=[slot(0, "SLOT_MILITARY"), slot(1, "SLOT_ECONOMIC"), slot(2, "SLOT_WILDCARD")],
+        available_policies=[
+            pol("POLICY_GOD_KING", "SLOT_ECONOMIC"),
+            pol("POLICY_SURVEY", "SLOT_MILITARY"),
+            pol("POLICY_URBAN_PLANNING", "SLOT_ECONOMIC"),
+        ],
+    )
+    assert pick_policies(status) == {
+        0: "POLICY_SURVEY",
+        1: "POLICY_URBAN_PLANNING",
+        2: "POLICY_GOD_KING",
+    }
