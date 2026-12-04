@@ -131,3 +131,22 @@ def test_greedy_avoids_sites_near_a_refused_founding():
     found = UnitCommand(unit_id=settler.id, command="found_city")
     agent.observe_result(Decision(found), refused, snap)
     assert all(distance(c, settler.coord) > 2 for c in agent._sites(snap))
+
+
+def test_greedy_builder_does_not_walk_back_into_enemy_reach():
+    from napoleon.agents.greedy import GreedyAgent
+    from napoleon.env import CivEnv
+    from napoleon.fake.game import FakeCivGame
+    from napoleon.hexgrid import distance
+    from napoleon.schema import MoveUnit
+
+    env = CivEnv(FakeCivGame(max_turns=60))
+    snap = env.reset("default", 0)
+    agent = GreedyAgent()
+    agent.reset(0)
+    while not snap.done:
+        d = agent.act(snap)
+        if isinstance(d.action, MoveUnit) and "heads for a job" in (d.reasoning or ""):
+            foes = [u.coord for u in snap.units if u.owner != snap.player.id]
+            assert all(distance(d.action.to, e) > 2 for e in foes)
+        snap, _ = env.step(d.action)
