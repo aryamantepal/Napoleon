@@ -220,7 +220,12 @@ class Civ6Backend:
             case UnitCommand(unit_id=uid, command="found_city"):
                 return await s.found_city(unit_index(uid))
             case UnitCommand(unit_id=uid, command="fortify"):
-                return await s.fortify_unit(unit_index(uid))
+                result = await s.fortify_unit(unit_index(uid))
+                if result.startswith("ALREADY_FORTIFIED"):
+                    # The game can list a fortified unit as awaiting orders; fortifying again
+                    # changes nothing, so the turn would stay blocked. Skip it instead.
+                    return await s.skip_unit(unit_index(uid))
+                return result
             case UnitCommand(unit_id=uid, command="skip"):
                 return await s.skip_unit(unit_index(uid))
             case SetProduction(city_id=cid, item=item):

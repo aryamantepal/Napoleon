@@ -365,3 +365,17 @@ def test_a_move_that_went_nowhere_is_a_failed_step():
     assert _stuck_move("MOVING_TO|44,24|from:43,24|now_at:43,24|BLOCKED (tile appears passable)")
     assert not _stuck_move("MOVING_TO|44,24|from:42,24|now_at:43,24|BLOCKED")
     assert not _stuck_move("MOVED|44,24")
+
+
+def test_fortify_on_an_already_fortified_unit_skips_it():
+    env, source = make()
+    snap = env.reset()
+    warrior = own(snap, "warrior")
+
+    async def already(unit_index):
+        source.calls.append(("fortify_unit", unit_index))
+        return "ALREADY_FORTIFIED|Fortify turns: 2"
+
+    source.fortify_unit = already
+    _, r = env.step(UnitCommand(unit_id=warrior.id, command="fortify"))
+    assert r.ok and source.calls[-1][0] == "skip_unit"
