@@ -145,7 +145,7 @@ function describe(a) {
   switch (a.type) {
     case "move_unit": return `move unit ${a.unit_id} to (${a.to.q}, ${a.to.r})`;
     case "unit_command": return `${a.command.replace("_", " ")} with unit ${a.unit_id}`;
-    case "set_production": return `city ${a.city_id} builds ${a.item}`;
+    case "set_production": return `city ${a.city_id} builds ${a.item}` + (a.at ? ` at (${a.at.q}, ${a.at.r})` : "");
     case "improve_tile": return `unit ${a.unit_id} builds a ${a.improvement}`;
     case "remove_feature": return `unit ${a.unit_id} clears its tile`;
     case "set_policy": return `slot ${a.slot} gets ${a.policy}`;

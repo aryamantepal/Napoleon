@@ -127,10 +127,12 @@ class SnapshotTools:
         ]
         if city.owner == self.me:
             items = [
-                a.item
+                a.item if a.at is None else f"{a.item} at ({a.at.q},{a.at.r})"
                 for a in self.snap.legal_actions
                 if getattr(a, "city_id", None) == cid and a.type == "set_production"
             ]
+            if city.districts:
+                out.append(f"districts: {', '.join(city.districts)}")
             out.append(f"can build: {', '.join(items) or 'nothing'}")
             if city.purchase_costs:
                 prices = ", ".join(f"{i} {g}g" for i, g in sorted(city.purchase_costs.items()))

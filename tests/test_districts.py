@@ -204,3 +204,21 @@ def test_civ6_built_district_shows_on_the_city_and_tile():
     snap = env.observe()
     assert snap.cities[0].districts == ("campus",)
     assert next(t for t in snap.tiles if t.coord == pick.at).district == "campus"
+
+
+def test_prompts_and_tools_show_the_tile_only_for_districts():
+    from napoleon.agents.prompting import GAME_RULES, action_json
+    from napoleon.agents.tools import SnapshotTools
+
+    env, game, city = one_city()
+    snap = env.observe()
+    plain = SetProduction(city_id=city.id, item="builder")
+    assert "at" not in action_json(plain)
+    campus = next(
+        a for a in snap.legal_actions if isinstance(a, SetProduction) and a.item == "campus"
+    )
+    assert '"at":{' in action_json(campus)
+    assert parse_action(action_json(campus)) == campus
+    assert "campus" in GAME_RULES
+    text = SnapshotTools(snap).inspect_city({"city_id": city.id})
+    assert f"campus at ({campus.at.q},{campus.at.r})" in text
