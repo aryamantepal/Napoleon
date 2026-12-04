@@ -627,18 +627,22 @@ class MastabaAgent:
     ) -> list[Action]:
         """Greedy's first ``TOP_PICKS`` choices among ``options``: its pick, then its pick
         with that one taken away, and so on. With ``same_item``, taking a production pick
-        away takes away its item at every tile."""
+        away takes away its item at every tile. Skip and fortify are offered only as greedy's
+        first pick: as a fallback they leave a unit idle, and a small model picks them
+        often."""
         ranked: list[Action] = []
         rest = list(options)
         while rest and len(ranked) < TOP_PICKS:
             pick = self._greedy_default(snap, rest, blockers)
-            if pick is None:
+            if pick is None or (ranked and _idle(pick)):
                 break
             ranked.append(pick)
             rest = [
                 a
                 for a in rest
-                if a != pick and not (same_item and getattr(a, "item", None) == pick.item)
+                if a != pick
+                and not _idle(a)
+                and not (same_item and getattr(a, "item", None) == pick.item)
             ]
         return ranked
 
@@ -898,6 +902,10 @@ def _still_open(key: str, snap: Snapshot) -> bool:
         return True
     wanted = "city_needs_production" if kind == "c" else "unit_needs_orders"
     return any(b.kind == wanted and b.ref_id == ref for b in snap.blockers)
+
+
+def _idle(a: Action) -> bool:
+    return isinstance(a, UnitCommand) and a.command in ("skip", "fortify")
 
 
 def _first(default, options: list) -> list:
