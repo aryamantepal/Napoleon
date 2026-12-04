@@ -73,6 +73,7 @@ REFUSALS = (
     "End turn blocked",
     "End turn requested (turn is still",
     "RUN ABORTED",
+    "Cannot end turn",
 )
 
 
