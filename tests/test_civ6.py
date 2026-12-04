@@ -379,3 +379,12 @@ def test_fortify_on_an_already_fortified_unit_skips_it():
     source.fortify_unit = already
     _, r = env.step(UnitCommand(unit_id=warrior.id, command="fortify"))
     assert r.ok and source.calls[-1][0] == "skip_unit"
+
+
+def test_moves_never_enter_foreign_borders():
+    env, _ = make()
+    snap = env.reset()
+    tiles = {t.coord: t for t in snap.tiles}
+    for a in snap.legal_actions:
+        if isinstance(a, MoveUnit):
+            assert tiles[a.to].owner in (None, snap.player.id)

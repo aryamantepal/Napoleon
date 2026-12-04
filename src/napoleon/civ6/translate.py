@@ -447,6 +447,8 @@ def _legal(
             kind = _formation(u.type)
             if kind and n in taken[kind]:
                 continue
+            if tile.owner not in (None, me):
+                continue  # foreign borders are closed without open borders, which we never get
             acts.append(MoveUnit(unit_id=u.id, to=n))
         acts.append(UnitCommand(unit_id=u.id, command="skip"))
         if u.type not in ("settler", "builder", "trader", "scout"):
