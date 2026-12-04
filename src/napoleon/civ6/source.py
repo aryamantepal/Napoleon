@@ -4,6 +4,9 @@ The read and action methods have the names and arguments of civ6-mcp's ``GameSta
 so a ``GameState`` covers most of this as is. Results are civ6-mcp's dataclasses, read
 by attribute, so the tests can stand in plain objects with the same fields.
 
+``list_city_production`` options carry ``gold_cost`` (-1 when not for sale), which is where
+purchase prices come from, and ``purchase_item`` buys one.
+
 The trade route methods (``get_trade_routes``, ``get_trade_destinations`` and
 ``make_trade_route``) are civ6-mcp's own.
 
@@ -75,6 +78,9 @@ class Civ6Source(Protocol):
     async def set_policies(self, assignments: dict[int, str]) -> str: ...
     async def change_government(self, government_type: str) -> str: ...
     async def make_trade_route(self, unit_index: int, target_x: int, target_y: int) -> str: ...
+    async def purchase_item(
+        self, city_id: int, item_type: str, item_name: str, yield_type: str = "YIELD_GOLD"
+    ) -> str: ...
     async def end_turn(self) -> str: ...
 
 

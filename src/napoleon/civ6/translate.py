@@ -36,6 +36,7 @@ from napoleon.schema import (
     MoveUnit,
     Player,
     PolicySlot,
+    Purchase,
     RemoveFeature,
     ResearchState,
     SetCivic,
@@ -91,6 +92,8 @@ class Lookup:
     government: str | None = None  # the current government's short name
     # (trader unit id, target city id) -> destination plot (x, y), civ6-mcp's offset coordinates
     trade_targets: dict[tuple[int, int], tuple[int, int]] = field(default_factory=dict)
+    # (city id, short item name) -> (category, type name) of an item the city can buy with gold
+    purchases: dict[tuple[int, str], tuple[str, str]] = field(default_factory=dict)
 
 
 def coord(obj: Any) -> Coord:
@@ -175,6 +178,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
         for u in sorted(raw.units, key=lambda u: u.unit_id)
     ) + tuple(sorted(foreign, key=lambda u: u.id))
 
+    costs = _purchase_costs(raw, look)
     cities = tuple(
         City(
             id=c.city_id,
@@ -193,6 +197,7 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
             food_stored=getattr(c, "food_stored", 0.0),
             production=short(getattr(c, "currently_building", None)),
             is_capital="BUILDING_PALACE" in (getattr(c, "buildings", None) or []),
+            purchase_costs=costs.get(c.city_id, {}),
         )
         for c in sorted(raw.cities, key=lambda c: c.city_id)
     )
@@ -261,6 +266,25 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
         done=done,
     )
     return snap, look
+
+
+def _purchase_costs(raw: RawState, look: Lookup) -> dict[int, dict[str, int]]:
+    """Gold price of each unit or building a city can buy, from the production list the
+    snapshot reads anyway (``gold_cost`` is -1 when the game will not sell the item)."""
+    out: dict[int, dict[str, int]] = {}
+    for city_id, options in raw.production.items():
+        for o in options:
+            name = short(o.item_name)
+            cost = int(getattr(o, "gold_cost", -1) or -1)
+            if (
+                o.category in PRODUCIBLE
+                and name
+                and cost > 0
+                and not getattr(o, "is_repair", False)
+            ):
+                out.setdefault(city_id, {})[name] = cost
+                look.purchases[(city_id, name)] = (o.category, o.item_name)
+    return out
 
 
 def _trade_status(raw: RawState) -> TradeStatus:
@@ -438,6 +462,13 @@ def _legal(
                 acts.append(RemoveFeature(unit_id=u.id))
     for city_id, name in sorted(look.production):
         acts.append(SetProduction(city_id=city_id, item=name))
+    gold = raw.overview.gold if raw.overview is not None else 0
+    for c in cities:
+        acts += [
+            Purchase(city_id=c.id, item=item)
+            for item, cost in sorted(c.purchase_costs.items())
+            if cost <= gold
+        ]
     acts += [SetResearch(tech=t) for t in sorted(look.techs)]
     acts += [SetCivic(civic=c) for c in sorted(look.civics)]
     acts += policy_moves or []

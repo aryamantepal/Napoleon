@@ -23,6 +23,7 @@ from napoleon.schema import (
     ImproveTile,
     MakeTradeRoute,
     MoveUnit,
+    Purchase,
     RemoveFeature,
     SetCivic,
     SetGovernment,
@@ -231,6 +232,9 @@ class Civ6Backend:
             case SetProduction(city_id=cid, item=item):
                 category, name = self._lookup.production[(cid, item)]
                 return await s.set_city_production(cid, category, name)
+            case Purchase(city_id=cid, item=item):
+                category, name = self._lookup.purchases[(cid, item)]
+                return await s.purchase_item(cid, category, name)
             case SetResearch(tech=t):
                 return await s.set_research(self._lookup.techs.get(t, tech_type(t)))
             case SetCivic(civic=c):
