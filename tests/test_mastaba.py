@@ -273,6 +273,7 @@ def test_workers_choose_among_greedys_own_top_picks(tmp_path):
     play(tmp_path, MastabaAgent(ScriptedClient(Stub(pick=record))), "ranked", turns=100)
     ranked = [(k, opts) for k, opts in blocks if k[0] in "cu"]
     assert ranked and all(2 <= len(opts) <= 3 for _, opts in ranked)
+    assert not any({"skip", "fortify"} & set(opts[1:]) for _, opts in ranked)  # idling: only 0
     production = [opts for k, opts in ranked if k[0] == "c"]
     assert production and not any(UNIT_ITEMS & set(opts) for opts in production)
 
@@ -280,8 +281,10 @@ def test_workers_choose_among_greedys_own_top_picks(tmp_path):
 def test_batching_cuts_the_call_count(tmp_path):
     batched = ScriptedClient(Stub())
     single = ScriptedClient(Stub())
-    play(tmp_path, MastabaAgent(batched, batch=True), "batched")
-    run = play(tmp_path, MastabaAgent(single, batch=False), "single")
+    # Early on most decisions have one sensible option and are not asked; by turn 60 some
+    # turns ask four.
+    play(tmp_path, MastabaAgent(batched, batch=True), "batched", turns=60)
+    run = play(tmp_path, MastabaAgent(single, batch=False), "single", turns=60)
 
     def worker_calls(client):
         return sum(1 for m in client.calls if not is_advisor(m))
@@ -308,10 +311,10 @@ def test_turn_events_log_llm_use_and_plans(tmp_path):
 
 
 def test_the_token_cap_holds_every_turn(tmp_path):
-    agent = MastabaAgent(ScriptedClient(Stub()), turn_tokens=280, max_tokens=50)
-    run = play(tmp_path, agent, "capped")
+    agent = MastabaAgent(ScriptedClient(Stub()), turn_tokens=300, max_tokens=50)
+    run = play(tmp_path, agent, "capped", turns=60)
     turns = events(run, "mastaba_turn")
-    assert all(e["input_tokens"] + e["output_tokens"] <= 280 for e in turns)
+    assert all(e["input_tokens"] + e["output_tokens"] <= 300 for e in turns)
     assert sum(e["trimmed"] for e in turns) > 0  # decisions left to greedy to fit
     assert events(run, "mastaba_plan") == []  # the advisor's prompt never fits
     assert sum(e["calls"] for e in turns) > 0
@@ -344,4 +347,4 @@ def test_a_failed_call_falls_back_but_a_dead_server_stops_the_run(tmp_path):
         raise LLMError("connection refused")
 
     with pytest.raises(LLMError):
-        play(tmp_path, MastabaAgent(ScriptedClient(down)), "down", turns=6)
+        play(tmp_path, MastabaAgent(ScriptedClient(down), advisor_every=1), "down", turns=6)
