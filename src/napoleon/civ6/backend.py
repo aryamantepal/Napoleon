@@ -20,6 +20,7 @@ from napoleon.schema import (
     Action,
     EndTurn,
     ImproveTile,
+    MakeTradeRoute,
     MoveUnit,
     RemoveFeature,
     SetCivic,
@@ -145,6 +146,7 @@ class Civ6Backend:
         game_over = await s.check_game_over()
         policies = await s.get_policies()
         governments = await s.available_governments()
+        trade, destinations = await self._read_trade(units, cities)
 
         centers: dict[tuple[int, int], int] = {}
         for c in cities:
@@ -169,7 +171,40 @@ class Civ6Backend:
             game_over=game_over,
             policies=policies,
             governments=governments,
+            trade=trade,
+            trade_destinations=destinations,
         )
+
+    async def _read_trade(
+        self, units: list[Any], cities: list[Any]
+    ) -> tuple[Any | None, dict[int, list[Any]]]:
+        """Route capacity, and the destinations for each idle trader standing in a city.
+
+        A failed trade read (the Lua is unverified on the base game) leaves the snapshot
+        without trade information instead of failing the whole read.
+        """
+        if not cities:
+            return None, {}
+        s = self.source
+        try:
+            trade = await s.get_trade_routes()
+            idle = {t.unit_id for t in trade.traders if not t.on_route}
+            in_city = {(c.x, c.y) for c in cities}
+            destinations: dict[int, list[Any]] = {}
+            if trade.active_count < trade.capacity:
+                for u in units:
+                    if (
+                        "TRADER" in u.unit_type
+                        and u.moves_remaining > 0
+                        and unit_index(u.unit_id) in idle
+                        and (u.x, u.y) in in_city
+                    ):
+                        destinations[u.unit_id] = await s.get_trade_destinations(
+                            unit_index(u.unit_id)
+                        )
+        except Exception:
+            return None, {}
+        return trade, destinations
 
     # Actions ---------------------------------------------------------------------
 
@@ -198,6 +233,9 @@ class Civ6Backend:
                 return await s.improve_tile(unit_index(uid), improvement_type(name))
             case RemoveFeature(unit_id=uid):
                 return await s.remove_feature(unit_index(uid))
+            case MakeTradeRoute(unit_id=uid, target_city_id=target):
+                x, y = self._lookup.trade_targets[(uid, target)]
+                return await s.make_trade_route(unit_index(uid), x, y)
             case SetPolicy(slot=slot, policy=name):
                 full = self._lookup.policies.get(name, policy_type(name))
                 return await s.set_policies({slot: full})
