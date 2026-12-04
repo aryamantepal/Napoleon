@@ -32,6 +32,7 @@ from napoleon.sites import GOOD_SITE, site_value, terrain_map
 BAD_SITES = {"ocean", "mountains"}
 REACH = 4  # how far a settler on poor land will walk to a good site
 PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
+SPACING = 4  # Civ VI refuses a city within 3 tiles of another, so sites keep 4 apart
 BUILDERS_PER_CITY = 1.5
 WARRIORS_PER_TWO_CITIES = 1  # one guard per two cities, and at least one
 RETRY_JOBS_AFTER = 8  # turns before a builder tries a tile where it found nothing to do
@@ -104,10 +105,12 @@ class GreedyAgent:
         self.goal = goal
         self._seen: dict[int, int] = {}  # settler id -> first turn seen
         self._idle: dict[Coord, int] = {}  # tile -> turn a builder found nothing to do there
+        self._tried: set[tuple[int, Coord]] = set()  # (settler, tile) where found_city was sent
 
     def reset(self, seed: int) -> None:
         self._seen = {}
         self._idle = {}
+        self._tried = set()
 
     def act(self, snap: Snapshot) -> Decision:
         legal = set(snap.legal_actions)
@@ -131,7 +134,11 @@ class GreedyAgent:
         terrain = terrain_map(snap)
         for u in mine:
             found = UnitCommand(unit_id=u.id, command="found_city")
+            # A settler still standing where it was told to found was refused: don't repeat.
+            if (u.id, u.coord) in self._tried:
+                continue
             if found in legal and self._settle_here(snap, terrain, u):
+                self._tried.add((u.id, u.coord))
                 return Decision(found, f"settler {u.id} can found a city here")
 
         for u in mine:
@@ -195,6 +202,8 @@ class GreedyAgent:
 
     def _settle_here(self, snap: Snapshot, terrain: dict[Coord, str], u: Unit) -> bool:
         """Settle on good land, when out of patience, or when no good site is in reach."""
+        if any(distance(u.coord, c.coord) < SPACING for c in snap.cities):
+            return False
         waited = snap.turn - self._seen.setdefault(u.id, snap.turn)
         if site_value(terrain, u.coord) >= GOOD_SITE or waited >= PATIENCE:
             return True
@@ -225,7 +234,7 @@ class GreedyAgent:
             for t in snap.tiles
             if t.terrain not in BAD_SITES
             and t.owner is None
-            and all(distance(t.coord, c.coord) >= 3 for c in snap.cities)
+            and all(distance(t.coord, c.coord) >= SPACING for c in snap.cities)
             and all(distance(t.coord, f) >= 4 for f in foreign)
         ]
         return sites
