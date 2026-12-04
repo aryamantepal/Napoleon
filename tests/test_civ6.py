@@ -1,5 +1,7 @@
 """The civ6-mcp backend against a scripted stand-in for the game."""
 
+import asyncio
+
 import pytest
 
 from napoleon.agents import GreedyAgent, RandomAgent
@@ -166,13 +168,13 @@ def _connect_scripted(monkeypatch):
 
     seen = {}
 
-    def connect(saves, port=4318, max_turns=None):
+    def connect(saves, port=4318, max_turns=None, attach=False):
         source = ScriptedSource()
         source.saves = {name: "default" for name in DEFAULT_SAVES.values()} | {
             "0A_GROUND_CONTROL": "default"
         }
         seen["saves"], seen["source"] = dict(saves), source
-        return Civ6Backend(source, saves, max_turns=max_turns)
+        return Civ6Backend(source, saves, max_turns=max_turns, attach=attach)
 
     monkeypatch.setattr(live, "connect", connect)
     return seen
@@ -324,3 +326,20 @@ def test_greedy_plays_the_scripted_game_with_builders_and_policies():
     called = {c[0] for c in source.calls}
     assert {"set_policies", "improve_tile"} <= called
     assert "change_government" in called or "consider_government_change" in called
+
+
+def test_attach_plays_on_without_loading_a_save():
+    source = ScriptedSource()
+    asyncio.run(source.load_game_save("napoleon_default"))  # the game the user has open
+    loads = []
+    real = source.load_game_save
+
+    async def spy(name):
+        loads.append(name)
+        return await real(name)
+
+    source.load_game_save = spy
+    backend = Civ6Backend(source, {}, attach=True)
+    backend.reset("default", 0)
+    assert loads == []
+    assert backend.snapshot().turn >= 1
