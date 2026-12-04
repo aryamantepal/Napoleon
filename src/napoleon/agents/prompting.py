@@ -23,21 +23,50 @@ your cities and units safe from barbarians and the rival.
 Rules of the game:
 - Coordinates are axial hex coordinates (q, r). Moving a unit onto an enemy unit's tile attacks it.
 - A settler can found a city with the unit command found_city on a legal site.
+- A builder has a few charges (shown as charges). On a tile inside your borders it can
+  improve_tile (farm, mine, quarry, pasture, plantation or camp, whatever the tile allows) or,
+  if the tile has a feature such as woods, rainforest or marsh, remove_feature. Removing a
+  feature is chopping: the nearest city gets a one-time production bonus, and the tile can then
+  be improved. Each job spends a charge and the builder's turn; a builder with no charges is
+  used up.
+- Government slots (military, economic, diplomatic, wildcard) hold policy cards. set_policy
+  puts an unlocked policy in a slot of its type (a wildcard slot takes any); an empty slot
+  that a policy fits blocks the turn. set_government switches government when a new one is
+  unlocked; naming your current government keeps it and clears the "consider a new
+  government" blocker.
 - Blockers must be resolved before end_turn is allowed: give idle units orders (fortify or
-  skip), pick production for idle cities, and pick research and civics when asked.
+  skip), pick production for idle cities, pick research and civics when asked, and fill empty
+  policy slots (policy_needed).
 - Only the actions in the "Legal actions" list can succeed. Anything else is rejected and
   wastes a step.
 - end_turn finishes your turn, and the game does not advance until you end it. Once the
   blockers are clear, do any clearly useful action, then end the turn. Switching production
   or research back and forth, or moving units around without a purpose, wastes steps.
 
-There are exactly six actions, with exactly these fields:
+There are exactly ten actions, with exactly these fields:
 {"type":"move_unit","unit_id":<int>,"to":{"q":<int>,"r":<int>}}
 {"type":"unit_command","unit_id":<int>,"command":"fortify" | "skip" | "found_city"}
 {"type":"set_production","city_id":<int>,"item":"<item name>"}
+{"type":"improve_tile","unit_id":<int>,"improvement":"<improvement name>"}
+{"type":"remove_feature","unit_id":<int>}
+{"type":"set_policy","slot":<int>,"policy":"<policy name>"}
+{"type":"set_government","government":"<government name>"}
 {"type":"set_research","tech":"<tech name>"}
 {"type":"set_civic","civic":"<civic name>"}
 {"type":"end_turn"}
+"""
+
+STRATEGY = """\
+Strategy:
+- Start with a victory condition in mind (science unless told otherwise) and pick actions that
+  push toward it.
+- Civilization rewards a wide playstyle: expand early. Keep cities producing settlers until
+  there is no good land left, then keep growing and building.
+- Builders are among the most valuable units: they raise tile yields with improvements, chop
+  woods, rainforest and marsh for production (best when a city is building a settler or
+  another big item), and unlock eurekas where the game has them. Keep one or two per city.
+- Fill every policy slot. Early on prefer policies that speed settlers and builders; later
+  prefer science and economy. Take a better government when one is offered.
 """
 
 ACTION_FORMAT = """\
@@ -56,8 +85,8 @@ NO_COT_NOTE = (
     "with the action (or tool call) only."
 )
 
-SYSTEM_PROMPT = GAME_RULES + "\n" + ACTION_FORMAT
-SYSTEM_PROMPT_NO_COT = GAME_RULES + "\n" + ACTION_FORMAT_NO_COT
+SYSTEM_PROMPT = GAME_RULES + "\n" + STRATEGY + "\n" + ACTION_FORMAT
+SYSTEM_PROMPT_NO_COT = GAME_RULES + "\n" + STRATEGY + "\n" + ACTION_FORMAT_NO_COT
 
 
 def _yields(y: Yields) -> str:
@@ -104,7 +133,9 @@ def render_snapshot(
     for u in mine:
         lines.append(
             f"- unit {u.id} {u.type} at ({u.coord.q},{u.coord.r}), hp {u.hp}, "
-            f"moves {u.moves_left}/{u.max_moves}" + (", fortified" if u.fortified else "")
+            f"moves {u.moves_left}/{u.max_moves}"
+            + (", fortified" if u.fortified else "")
+            + (f", charges {u.charges}" if u.type == "builder" else "")
         )
     if other:
         lines.append("Other units in sight:")
@@ -118,6 +149,14 @@ def render_snapshot(
         lines.append(
             f"{label}: current {cur}; done: {', '.join(tree.completed) or 'none'}; "
             f"available: {', '.join(tree.available) or 'none'}"
+        )
+    gov = snap.government
+    if gov.current:
+        slots = ", ".join(f"{s.index} {s.type}: {s.policy or 'empty'}" for s in gov.slots)
+        lines.append(
+            f"Government: {gov.current}; slots: {slots}; unlocked policies: "
+            f"{', '.join(gov.unlocked) or 'none'}; other governments: "
+            f"{', '.join(gov.available) or 'none'}"
         )
     for ct in snap.contacts:
         lines.append(
@@ -147,6 +186,7 @@ def render_snapshot(
                 [
                     f" {t.feature}" if t.feature else "",
                     f" {t.resource}" if t.resource else "",
+                    f" improved {t.improvement}" if t.improvement else "",
                     " river" if t.river else "",
                     f" owner {t.owner}" if t.owner is not None else "",
                     "" if t.visible else " (fogged)",
