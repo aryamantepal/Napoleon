@@ -97,6 +97,20 @@ IMPROVEMENT_VALUE = {
 }
 
 
+CIVILIAN_TYPES = {"settler", "builder", "trader", "missionary", "apostle", "inquisitor"}
+UNKNOWN_OWNER = -1  # civ6: a foreign civ's unit seen without its owner (at peace unless at war)
+
+
+def hostile(unit, me: int) -> bool:
+    """A unit to fear: foreign, armed, and a barbarian or a known enemy owner.
+
+    Civ6 snapshots give other civs' units owner -1; greedy never declares war, so those
+    (scouts, galleys, missionaries) are neighbours, not threats. Fake-game foreign units
+    all have real owners and stay hostile.
+    """
+    return unit.owner not in (me, UNKNOWN_OWNER) and unit.type not in CIVILIAN_TYPES
+
+
 class GreedyAgent:
     name = "greedy"
 
@@ -156,7 +170,7 @@ class GreedyAgent:
     def _choose(self, snap: Snapshot) -> Decision:
         legal = set(snap.legal_actions)
         mine = [u for u in snap.units if u.owner == snap.player.id]
-        enemies = {u.coord for u in snap.units if u.owner != snap.player.id}
+        enemies = {u.coord for u in snap.units if hostile(u, snap.player.id)}
 
         threats = [e for e in enemies if any(distance(e, c.coord) <= 4 for c in snap.cities)]
         for u in mine:
