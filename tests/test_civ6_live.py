@@ -124,3 +124,52 @@ def test_pick_policies_fills_empty_slots_by_preference_and_type():
         1: "POLICY_URBAN_PLANNING",
         2: "POLICY_GOD_KING",
     }
+
+
+class DiploGameState:
+    """Has one first meeting that takes two answers, and two offered deals."""
+
+    def __init__(self) -> None:
+        self.answers: list[tuple[int, str]] = []
+        self.deals: list[tuple[int, bool]] = []
+        self.ended = False
+
+    async def get_diplomacy_sessions(self):
+        if len(self.answers) >= 2:
+            return []
+        return [SimpleNamespace(other_player_id=3)]
+
+    async def diplomacy_respond(self, pid, response):
+        self.answers.append((pid, response))
+        return "OK"
+
+    async def get_pending_deals(self):
+        return [
+            SimpleNamespace(other_player_id=3, items_from_us=[]),
+            SimpleNamespace(other_player_id=4, items_from_us=["gold"]),
+        ]
+
+    async def respond_to_deal(self, pid, accept):
+        self.deals.append((pid, accept))
+        return "OK"
+
+    async def end_turn(self):
+        self.ended = True
+        return "Turn 16 ended. Now turn 17."
+
+
+def test_end_turn_answers_first_meetings_and_deals_first():
+    gs = DiploGameState()
+    src = LiveSource(gs, lua=SimpleNamespace(SENTINEL="END"))
+
+    async def no_blockers():
+        return []
+
+    src.end_turn_blockers = no_blockers
+    assert asyncio.run(src.end_turn()).startswith("Turn 16 ended")
+    assert gs.answers == [(3, "POSITIVE"), (3, "POSITIVE")]
+    assert gs.deals == [(3, True), (4, False)]
+
+
+def test_diplomacy_refusal_counts_as_an_error():
+    assert is_error("Cannot end turn: diplomacy encounter pending with Egypt (Cleopatra).")
