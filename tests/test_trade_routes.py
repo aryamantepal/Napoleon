@@ -189,3 +189,32 @@ def test_greedy_runs_routes_over_a_whole_game():
         assert result.ok, (decision, result.error)
         peak = max(peak, snap.trade.used)
     assert started >= 2 and peak >= 1
+
+
+def test_prompts_name_the_action_and_show_trade_status():
+    from napoleon.agents.prompting import SYSTEM_PROMPT, render_snapshot
+    from napoleon.agents.tools import TOOL_DOCS
+
+    assert "make_trade_route" in SYSTEM_PROMPT and "trade route" in SYSTEM_PROMPT
+    assert "make_trade_route" in TOOL_DOCS
+    env, game, capital, second = setup()
+    trader = trader_in(game, capital)
+    assert "Trade routes: 0 used of 1" in render_snapshot(env.observe())
+    env.step(MakeTradeRoute(unit_id=trader.id, target_city_id=second.id))
+    text = render_snapshot(env.observe())
+    assert "Trade routes: 1 used of 1" in text and "on a trade route" in text
+
+
+def test_rl_features_ignore_the_new_action_without_changing_shape():
+    import numpy as np
+
+    from napoleon.rl.features import DIM, step_features
+
+    env, game, capital, second = setup()
+    trader_in(game, capital)
+    snap = env.observe()
+    assert any(isinstance(a, MakeTradeRoute) for a in snap.legal_actions)
+    phi, state = step_features(snap)
+    assert phi.shape == (len(snap.legal_actions), DIM) and np.isfinite(phi).all()
+    row = next(i for i, a in enumerate(snap.legal_actions) if isinstance(a, MakeTradeRoute))
+    assert state.shape[0] > 0 and phi[row].any()  # the global features still reach the row

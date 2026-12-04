@@ -22,7 +22,8 @@ Lookup tools (they never change the game; each call uses one lookup):
 - inspect_city {"city_id": int}: one city in detail, with what it can build
 - list_options {"type": str?, "unit_id": int?, "city_id": int?}: legal actions, optionally
   filtered by action type (move_unit, unit_command, set_production, improve_tile, remove_feature,
-  set_policy, set_government, set_research, set_civic, end_turn) or by unit or city
+  set_policy, set_government, make_trade_route, set_research, set_civic, end_turn) or by
+  unit or city
 - find_city_sites {"unit_id": int?}: known tiles where a city could go, nearest first
 - threats {}: foreign units near your cities and units
 """
@@ -103,6 +104,7 @@ class SnapshotTools:
             f"hp {unit.hp}, moves {unit.moves_left}/{unit.max_moves}"
             + (", fortified" if unit.fortified else "")
             + (f", charges {unit.charges}" if unit.type == "builder" else "")
+            + (", on a trade route" if unit.on_route else "")
         ]
         if unit.owner == self.me:
             acts = [a for a in self.snap.legal_actions if getattr(a, "unit_id", None) == uid]
