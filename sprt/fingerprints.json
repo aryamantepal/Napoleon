@@ -25,19 +25,19 @@
     "continual": {
       "agent": "continual",
       "args": [],
-      "fingerprint": "ba7cd7c60e8b016c"
+      "fingerprint": "f1afe9e8075470ed"
     },
     "direct": {
       "agent": "direct",
       "args": [],
-      "fingerprint": "ac65e1c47f48e41f"
+      "fingerprint": "292d5d509b337731"
     },
     "direct+no_cot": {
       "agent": "direct",
       "args": [
         "--no-cot"
       ],
-      "fingerprint": "fb4ee45e92e9a0dd"
+      "fingerprint": "27946d558804cc05"
     },
     "direct+shots": {
       "agent": "direct",
@@ -45,7 +45,7 @@
         "--shots",
         "3"
       ],
-      "fingerprint": "07d266af4c9855c5"
+      "fingerprint": "6137785ab0d3f27e"
     },
     "direct+stance": {
       "agent": "direct",
@@ -53,39 +53,39 @@
         "--stance",
         "aggressive"
       ],
-      "fingerprint": "993976ad2435bfeb"
+      "fingerprint": "a4d592ade1323c62"
     },
     "direct+turn_log": {
       "agent": "direct",
       "args": [
         "--turn-log"
       ],
-      "fingerprint": "1a9c606e7c1033a1"
+      "fingerprint": "5e0fec6b9622aab4"
     },
     "engine": {
       "agent": "engine",
       "args": [],
-      "fingerprint": "a9b12ffa3c8ab956"
+      "fingerprint": "c6a242b8ff33ab28"
     },
     "greedy": {
       "agent": "greedy",
       "args": [],
-      "fingerprint": "d8951063b03a4cc3"
+      "fingerprint": "5288e9f1b62305c4"
     },
     "random": {
       "agent": "random",
       "args": [],
-      "fingerprint": "0578a4d8c61ee39d"
+      "fingerprint": "9e6e52531e027f5a"
     },
     "react": {
       "agent": "react",
       "args": [],
-      "fingerprint": "b55e909aa8e8c25c"
+      "fingerprint": "116f6ef4d638cfc7"
     },
     "reflexion": {
       "agent": "reflexion",
       "args": [],
-      "fingerprint": "55523ba587000e2f"
+      "fingerprint": "4d227cf50080214e"
     },
     "rl-ppo": {
       "agent": "rl",
@@ -93,7 +93,7 @@
         "--checkpoint",
         "models/ppo.npz"
       ],
-      "fingerprint": "52ebc4cc489394d6"
+      "fingerprint": "b1c1b9f190267f00"
     },
     "rl-q": {
       "agent": "rl",
@@ -101,19 +101,19 @@
         "--checkpoint",
         "models/q.npz"
       ],
-      "fingerprint": "f8a3d6be88baeac9"
+      "fingerprint": "61490430c0960934"
     },
     "voyager": {
       "agent": "voyager",
       "args": [],
-      "fingerprint": "cce439154655348a"
+      "fingerprint": "3f084a83c81d29a0"
     },
     "voyager+turn_log": {
       "agent": "voyager",
       "args": [
         "--turn-log"
       ],
-      "fingerprint": "0b3f5dcbb4f829f2"
+      "fingerprint": "19a58f7d03cca9e8"
     }
   }
 }
