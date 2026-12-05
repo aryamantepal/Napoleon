@@ -408,8 +408,9 @@ def _legal(
     # Civ VI allows one civilian and one military unit per tile; traders stack freely.
     taken: dict[str, set[Coord]] = {"civilian": set(), "military": set()}
     for u in units:
-        if u.owner == me and _formation(u.type):
-            taken[_formation(u.type)].add(u.coord)
+        kind = _formation(u.type)
+        if u.owner == me and kind:
+            taken[kind].add(u.coord)
     for u in units:
         if u.owner != me or u.moves_left <= 0:
             continue
@@ -419,7 +420,8 @@ def _legal(
                 continue
             if n in look.foreign_units and u.type in ("settler", "builder", "trader"):
                 continue
-            if _formation(u.type) and n in taken[_formation(u.type)]:
+            kind = _formation(u.type)
+            if kind and n in taken[kind]:
                 continue
             acts.append(MoveUnit(unit_id=u.id, to=n))
         acts.append(UnitCommand(unit_id=u.id, command="skip"))
