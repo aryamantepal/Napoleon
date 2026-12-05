@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -54,6 +55,8 @@ from napoleon.llm import LLMClient, LLMError, estimate_tokens, extract_json, mak
 from napoleon.schema import (
     Action,
     Blocker,
+    City,
+    Coord,
     EndTurn,
     ImproveTile,
     MakeTradeRoute,
@@ -64,6 +67,7 @@ from napoleon.schema import (
     SetProduction,
     SetResearch,
     Snapshot,
+    StepResult,
     UnitCommand,
     parse_action,
 )
@@ -213,8 +217,9 @@ def parse_plan(text: str, previous: Plan, turn: int) -> tuple[Plan, list[str]]:
         else:
             fields[key] = names
 
-    if isinstance(obj.get("notes"), str):
-        fields["notes"] = obj["notes"].strip()[:300]
+    notes = obj.get("notes")
+    if isinstance(notes, str):
+        fields["notes"] = notes.strip()[:300]
 
     if not fields:
         return previous, problems
@@ -373,7 +378,7 @@ class MastabaAgent:
         usage = self._step_usage if self._step_usage.calls else None
         return Decision(decision.action, decision.reasoning, usage, tuple(events))
 
-    def observe_result(self, decision: Decision, result, nxt: Snapshot) -> None:
+    def observe_result(self, decision: Decision, result: StepResult, nxt: Snapshot) -> None:
         self.greedy.observe_result(decision, result, nxt)
 
     def _begin_turn(self, snap: Snapshot, events: list[dict]) -> None:
@@ -421,6 +426,7 @@ class MastabaAgent:
                         return late
                 break
             if pick.action is None:  # the worker buys nothing here; ask greedy again
+                assert key is not None  # the pick was filed under it
                 self._declined.add(int(key[1:]))
                 self._stats.played += 1
                 continue
@@ -445,6 +451,7 @@ class MastabaAgent:
         return None
 
     def _play(self, pick: Pick) -> Decision:
+        assert pick.action is not None  # callers skip a pick that buys nothing
         self._stats.played += 1
         return Decision(pick.action, f"[{pick.worker} worker] {pick.label}")
 
@@ -593,23 +600,25 @@ class MastabaAgent:
         if city is None:
             return None
         if kind == "c":
-            options = [
+            production = [
                 a for a in snap.legal_actions if isinstance(a, SetProduction) and a.city_id == ref
             ]
             block = [
                 b for b in snap.blockers if b.kind == "city_needs_production" and b.ref_id == ref
             ]
-            default = self._greedy_default(snap, options, block)
-            if default is None or default.item in UNIT_ITEMS:
+            default = self._greedy_default(snap, list(production), block)
+            if not isinstance(default, SetProduction) or default.item in UNIT_ITEMS:
                 return None  # a unit greedy needs now (guard, settler, builder): no choice
-            buildings = [a for a in options if a.item not in UNIT_ITEMS]
+            buildings: list[Action] = [a for a in production if a.item not in UNIT_ITEMS]
             ranked = self._greedy_ranked(snap, buildings, block)
             if len(ranked) < 2:
                 return None
             title = f"production for {_city_text(city)}; it is building nothing"
             choice = _make(key, "production", f"city {ref}", title, ranked, snap)
             planned = [
-                f"{label} (in the plan)" if a.item in self.plan.build else label
+                f"{label} (in the plan)"
+                if isinstance(a, SetProduction) and a.item in self.plan.build
+                else label
                 for a, label in zip(choice.options, choice.labels, strict=True)
             ]
             return replace(choice, labels=tuple(planned))
@@ -628,9 +637,8 @@ class MastabaAgent:
         ranked = self._greedy_ranked(snap, options, [])
         if not ranked:
             return None  # greedy would keep its gold: nothing to choose
-        ranked.append(None)
         title = f"buy with gold in {_city_text(city)}; {spare} gold to spare"
-        return _make(key, "purchase", f"city {ref}", title, ranked, snap)
+        return _make(key, "purchase", f"city {ref}", title, [*ranked, None], snap)
 
     def _greedy_ranked(
         self,
@@ -655,7 +663,9 @@ class MastabaAgent:
             rest = [
                 a
                 for a in rest
-                if a != pick and _does_something(a) and (item is None or a.item != item)
+                if a != pick
+                and _does_something(a)
+                and (item is None or getattr(a, "item", None) != item)
             ]
         return ranked
 
@@ -703,9 +713,11 @@ def parse_choices(text: str, choices: list[Choice]) -> tuple[dict[str, Pick], in
     obj = extract_json(text)
     if obj is None:
         return {}, 0, ""
-    raw = obj.get("choices") if isinstance(obj.get("choices"), dict) else obj
+    nested = obj.get("choices")
+    raw = nested if isinstance(nested, dict) else obj
     answers = {str(k).strip().strip("[]").lower(): v for k, v in raw.items()}
-    why = obj.get("why") if isinstance(obj.get("why"), str) else ""
+    said = obj.get("why")
+    why = said if isinstance(said, str) else ""
     picks: dict[str, Pick] = {}
     unusable = 0
     for c in choices:
@@ -808,7 +820,7 @@ def worker_prompt(snap: Snapshot, plan: Plan, choices: list[Choice]) -> str:
 
 
 def _make(
-    key: str, kind: str, worker: str, title: str, options: list[Action | None], snap: Snapshot
+    key: str, kind: str, worker: str, title: str, options: Sequence[Action | None], snap: Snapshot
 ) -> Choice:
     options = options[:MAX_OPTIONS]
     labels = [_label(a, snap) for a in options]
@@ -848,14 +860,14 @@ def _label(a: Action | None, snap: Snapshot) -> str:
     return action_json(a)
 
 
-def _tile_text(snap: Snapshot, at) -> str:
+def _tile_text(snap: Snapshot, at: Coord) -> str:
     tile = next((t for t in snap.tiles if t.coord == at), None)
     if tile is None:
         return "(unknown land)"
     return tile.terrain + (f" {tile.feature}" if tile.feature else "")
 
 
-def _city_text(c) -> str:
+def _city_text(c: City) -> str:
     extra = (", capital" if c.is_capital else "") + (
         f", districts {', '.join(c.districts)}" if c.districts else ""
     )
@@ -899,7 +911,7 @@ def _open_keys(snap: Snapshot) -> list[str]:
     return keys
 
 
-def _key_of(action: Action | None) -> str | None:
+def _key_of(action: object) -> str | None:
     """The worker decision an action belongs to."""
     if isinstance(action, SetProduction):
         return f"c{action.city_id}"
