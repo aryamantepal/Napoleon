@@ -3,18 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Mapping
 from typing import Any, TypeVar
 
 from napoleon.civ6.coords import axial_to_offset
-from napoleon.civ6.names import civic_type, tech_type
+from napoleon.civ6.names import (
+    civic_type,
+    government_type,
+    improvement_type,
+    policy_type,
+    short,
+    tech_type,
+)
 from napoleon.civ6.source import Civ6Source, is_error, unit_index
 from napoleon.civ6.translate import Lookup, RawState, translate
 from napoleon.schema import (
     Action,
     EndTurn,
+    ImproveTile,
+    MakeTradeRoute,
     MoveUnit,
+    Purchase,
+    RemoveFeature,
     SetCivic,
+    SetGovernment,
+    SetPolicy,
     SetProduction,
     SetResearch,
     Snapshot,
@@ -35,6 +49,8 @@ DEFAULT_SAVES: dict[str, str] = {
 }
 GROUND_CONTROL_TURNS = 330  # CivBench's turn budget at Quick speed
 
+# Districts that get placement reads: the goal districts greedy builds, and two more.
+PLACED_DISTRICTS = ("campus", "commercial_hub", "industrial_zone", "holy_site")
 CITY_SIGHT = 3
 UNIT_SIGHT = 2
 MAX_EVENT_CHARS = 2000
@@ -60,14 +76,18 @@ class Civ6Backend:
         *,
         max_turns: int | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
+        attach: bool = False,
     ) -> None:
         self.source = source
+        self.attach_only = attach
         self.saves = dict(saves)
         self.max_turns = max_turns
         self.loop = loop or asyncio.new_event_loop()
         self._snap: Snapshot | None = None
         self._lookup = Lookup()
         self._ready = False
+        self._placement_turn = 0
+        self._placement_cache: dict[tuple[int, str], list[Any]] = {}
 
     def run(self, coro: Awaitable[T]) -> T:
         return self.loop.run_until_complete(coro)
@@ -84,6 +104,9 @@ class Civ6Backend:
     # GameBackend -----------------------------------------------------------------
 
     def reset(self, scenario: str, seed: int) -> None:
+        if self.attach_only:  # play on from the game as it stands, no load
+            self.attach()
+            return
         if scenario not in self.saves:
             raise ValueError(f"no save for scenario {scenario!r}; known: {sorted(self.saves)}")
         result = self.run(self.source.load_game_save(self.saves[scenario]))
@@ -106,7 +129,7 @@ class Civ6Backend:
             result = self.run(self._dispatch(action))
         finally:
             self._snap = None
-        if is_error(result):
+        if is_error(result) or "SILENT_FAILURE" in result or _stuck_move(result):
             return StepResult(ok=False, error=_clip(result))
         after = self.snapshot()
         return StepResult(
@@ -128,6 +151,9 @@ class Civ6Backend:
         blockers = await s.end_turn_blockers()
         ready = await s.ready_unit_ids()
         game_over = await s.check_game_over()
+        policies = await s.get_policies()
+        governments = await s.available_governments()
+        trade, destinations = await self._read_trade(units, cities)
 
         centers: dict[tuple[int, int], int] = {}
         for c in cities:
@@ -139,6 +165,7 @@ class Civ6Backend:
             tiles += await s.get_map_area(x, y, radius)
 
         production = {c.city_id: await s.list_city_production(c.city_id) for c in cities}
+        placements = await self._read_placements(cities, production, overview.turn)
         return RawState(
             overview=overview,
             units=units,
@@ -150,7 +177,74 @@ class Civ6Backend:
             blockers=blockers,
             ready_units=ready,
             game_over=game_over,
+            policies=policies,
+            governments=governments,
+            trade=trade,
+            trade_destinations=destinations,
+            placements=placements,
         )
+
+    async def _read_placements(
+        self, cities: list[Any], production: dict[int, list[Any]], turn: int
+    ) -> dict[int, dict[str, list[Any]]]:
+        """District placements, for cities with nothing in production only (the read costs a
+        game query per district, and production can only change then). Answers are kept for
+        the turn: the snapshot is read again after every action. A failed or refused read
+        (the Lua is unverified on the base game) drops that district, not the snapshot.
+        """
+        if turn != self._placement_turn:
+            self._placement_turn, self._placement_cache = turn, {}
+        out: dict[int, dict[str, list[Any]]] = {}
+        for c in cities:
+            if short(getattr(c, "currently_building", None)):
+                continue
+            for o in production.get(c.city_id, ()):
+                name = short(o.item_name)
+                if o.category != "DISTRICT" or getattr(o, "is_repair", False):
+                    continue
+                if name not in PLACED_DISTRICTS:
+                    continue
+                key = (c.city_id, name)
+                if key not in self._placement_cache:
+                    try:
+                        found = await self.source.get_district_advisor(c.city_id, o.item_name)
+                    except Exception:
+                        found = []
+                    self._placement_cache[key] = found if isinstance(found, list) else []
+                if self._placement_cache[key]:
+                    out.setdefault(c.city_id, {})[name] = self._placement_cache[key]
+        return out
+
+    async def _read_trade(
+        self, units: list[Any], cities: list[Any]
+    ) -> tuple[Any | None, dict[int, list[Any]]]:
+        """Route capacity, and the destinations for each idle trader standing in a city.
+
+        A failed trade read (the Lua is unverified on the base game) leaves the snapshot
+        without trade information instead of failing the whole read.
+        """
+        if not cities:
+            return None, {}
+        s = self.source
+        try:
+            trade = await s.get_trade_routes()
+            idle = {t.unit_id for t in trade.traders if not t.on_route}
+            in_city = {(c.x, c.y) for c in cities}
+            destinations: dict[int, list[Any]] = {}
+            if trade.active_count < trade.capacity:
+                for u in units:
+                    if (
+                        "TRADER" in u.unit_type
+                        and u.moves_remaining > 0
+                        and (u.unit_id in idle or unit_index(u.unit_id) in idle)
+                        and (u.x, u.y) in in_city
+                    ):
+                        destinations[u.unit_id] = await s.get_trade_destinations(
+                            unit_index(u.unit_id)
+                        )
+        except Exception:
+            return None, {}
+        return trade, destinations
 
     # Actions ---------------------------------------------------------------------
 
@@ -165,19 +259,53 @@ class Civ6Backend:
             case UnitCommand(unit_id=uid, command="found_city"):
                 return await s.found_city(unit_index(uid))
             case UnitCommand(unit_id=uid, command="fortify"):
-                return await s.fortify_unit(unit_index(uid))
+                result = await s.fortify_unit(unit_index(uid))
+                if result.startswith("ALREADY_FORTIFIED"):
+                    # The game can list a fortified unit as awaiting orders; fortifying again
+                    # changes nothing, so the turn would stay blocked. Skip it instead.
+                    return await s.skip_unit(unit_index(uid))
+                return result
             case UnitCommand(unit_id=uid, command="skip"):
                 return await s.skip_unit(unit_index(uid))
+            case SetProduction(city_id=cid, item=item, at=at) if at is not None:
+                category, name = self._lookup.districts[(cid, item)]
+                x, y = axial_to_offset(at)
+                return await s.set_city_production(cid, category, name, x, y)
             case SetProduction(city_id=cid, item=item):
                 category, name = self._lookup.production[(cid, item)]
                 return await s.set_city_production(cid, category, name)
+            case Purchase(city_id=cid, item=item):
+                category, name = self._lookup.purchases[(cid, item)]
+                return await s.purchase_item(cid, category, name)
             case SetResearch(tech=t):
                 return await s.set_research(self._lookup.techs.get(t, tech_type(t)))
             case SetCivic(civic=c):
                 return await s.set_civic(self._lookup.civics.get(c, civic_type(c)))
+            case ImproveTile(unit_id=uid, improvement=name):
+                return await s.improve_tile(unit_index(uid), improvement_type(name))
+            case RemoveFeature(unit_id=uid):
+                return await s.remove_feature(unit_index(uid))
+            case MakeTradeRoute(unit_id=uid, target_city_id=target):
+                x, y = self._lookup.trade_targets[(uid, target)]
+                return await s.make_trade_route(unit_index(uid), x, y)
+            case SetPolicy(slot=slot, policy=name):
+                full = self._lookup.policies.get(name, policy_type(name))
+                return await s.set_policies({slot: full})
+            case SetGovernment(government=name):
+                if name == self._lookup.government:
+                    return await s.consider_government_change()
+                return await s.change_government(
+                    self._lookup.governments.get(name, government_type(name))
+                )
             case EndTurn():
                 return await s.end_turn()
         raise TypeError(f"unsupported action {action!r}")
+
+
+def _stuck_move(result: str) -> bool:
+    """civ6-mcp's move reply when the unit went nowhere: ``...from:X,Y|now_at:X,Y|BLOCKED``."""
+    m = re.search(r"from:(-?\d+,-?\d+)\|now_at:(-?\d+,-?\d+)\|BLOCKED", result)
+    return m is not None and m[1] == m[2]
 
 
 def _clip(text: str) -> str:

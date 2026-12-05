@@ -24,7 +24,7 @@ the game).
 ```json
 {
   "turn": 12, "player": 0, "score": 21, "gold": 34.0,
-  "tiles":  [[q, r, "plains_hills", owner_or_null, 1]],
+  "tiles":  [[q, r, "plains_hills", owner_or_null, 1, "woods_or_null", "mine_or_null"]],
   "units":  [[id, owner, "warrior", q, r, hp]],
   "cities": [[id, owner, "Lutetia", q, r, population, "monument"]],
   "tech": "pottery", "civic": "code_of_laws",
@@ -51,7 +51,7 @@ the game).
  "usage": {"calls": 2, "in": 1469, "out": 35, "cost": 0.0033}, "ms": 4210}
 ```
 
-`action` follows `napoleon.schema` (six types). When the agent's output didn't parse,
+`action` follows `napoleon.schema` (ten types). When the agent's output didn't parse,
 `action` holds the raw output instead and `ok` is `false`. `usage` is `null` when the step
 used no model call: always for the sanity agents, and for the steps a Voyager skill plays
 on its own. `reasoning` can be several lines; ReAct stores its whole thought and lookup
@@ -68,7 +68,8 @@ The HTML page shows what the panel needs; port behaviour, not the code.
    turns a second. Left and right arrows step turns, space plays.
 3. **Map.** Hexes from `tiles`, colored by terrain with fogged tiles faded and owned
    tiles outlined in the owner's color. Cities as squares labeled with population,
-   units as dots with the type's first letter. Hover shows the tile or unit.
+   units as dots with the type's first letter (B is a builder), a dot on a tile for an
+   improvement and a ring for a feature. Hover shows the tile or unit.
 4. **Steps.** For the selected turn: each step's action in words, its reasoning
    (multi-line, long ones collapsed), any error in red, its events, and a usage badge
    (calls, tokens, cost) or "no model call". Clicking a step shows the map after it:

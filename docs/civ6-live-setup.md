@@ -8,7 +8,7 @@ the game open.
 
 ## Setup
 
-1. Civ VI (Steam, Gathering Storm) with the FireTuner port enabled. Follow civ6-mcp's
+1. Civ VI (Steam; the base game works, expansions optional) with the FireTuner port enabled. Follow civ6-mcp's
    README for your OS: on Windows the Tuner is an in-game option and needs the Civ VI
    SDK; on macOS and Linux set `EnableTuner 1` in `AppOptions.txt`. Only one tuner
    connection is allowed, so close FireTuner.exe and any civ6-mcp MCP server first.
@@ -41,6 +41,12 @@ two small Lua reads of its own. Three civ6-mcp behaviours are handled in
 On macOS and Windows a save is found and loaded through Lua. If Lua cannot see it,
 civ6-mcp falls back to clicking through the menus with OCR, which needs its
 `launcher` extra (`pip install 'civ6-mcp[launcher-macos]'`) and a windowed game.
+
+- civ6-mcp's Lua calls expansion-only methods (`GetFavor`, `GetCulturalIdentity`,
+  `Game.GetEras`). On the base game these are nil, so `BaseGameConnection` rewrites each
+  script into guarded calls that return defaults (favor 0, no loyalty, era score 0).
+  If another read fails with `function expected instead of nil`, add the method to
+  `EXPANSION_METHODS`.
 
 ## Starting saves
 
@@ -159,5 +165,70 @@ The numbered notes below say what each check does, for fixing a failure by hand.
    read per unit and city plus one production read per city; if it's slow, switch to
    civ6-mcp's strategic map read.
 6. **Fog.** Confirm foreign units in snapshots are only ones the player can see.
+
+7. **Builders.** civ6-mcp's units read fills `valid_improvements` and `build_charges`;
+   with a builder inside your borders, check `improve_tile` offers what the game would
+   (`IMPROVEMENT_FARM` becomes `farm`) and that `remove_feature` on woods or rainforest
+   changes the tile and gives production. `remove_feature` is the only chop civ6-mcp has:
+   harvesting a resource (`HARVEST_RESOURCE`) is not wired.
+8. **Policies and governments.** `get_policies` and `set_policies` are verified. Still to
+   check: `ENDTURN_BLOCKING_FILL_CIVIC_SLOT` and `ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE`
+   both arrive as `policy_needed` blockers; `available_governments` (civ6-mcp's
+   `build_available_governments_query`, which reads `GameInfo.Government_SlotCounts`)
+   runs on the base game; `change_government` switches and re-fills slots; and naming
+   the current government (`consider_government_change`, `SetGovernmentChangeConsidered`)
+   clears the consider blocker. `LiveSource.end_turn` still auto-fills empty slots as a
+   fallback when a slot blocker stands that no policy action could clear.
+
+9. **Trade routes (unverified live).** Napoleon wires civ6-mcp's own `get_trade_routes`,
+   `get_trade_destinations` and `make_trade_route` (UnitManager.RequestOperation with
+   `UnitOperationTypes.MAKE_TRADE_ROUTE` and the destination plot); no Lua of ours is
+   involved. None of it has run against the game, and civ6-mcp targets Gathering Storm, so
+   check on the base game that: `get_trade_routes` returns (it reads
+   `Player:GetTrade():GetOutgoingRouteCapacity()` and each city's `GetOutgoingRoutes()`;
+   if it raises, `Civ6Backend` drops the trade read and the snapshot shows capacity 0, so
+   a capacity that never rises above 0 is the sign); `capacity` matches the slots the
+   game shows once Foreign Trade is in; an idle trader standing in a city gets
+   destinations from `get_trade_destinations` and `make_trade_route` to a domestic city
+   gives `OK:TRADE_ROUTE_STARTED`; the next snapshot has `trade.used` up by one and that
+   trader `on_route`; and a finished route frees the trader (`IDLE_TRADER`). A trader must
+   stand in a city to start a route; until it does, only moves are offered. Foreign and
+   city-state destinations are offered too, under a negative city id taken from the plot.
+   The agents decide nothing about which: greedy picks the farthest domestic city.
+
+10. **Buying with gold (unverified live).** Napoleon adds no Lua and no extra read: each
+    city's price list is the `gold_cost` civ6-mcp's `list_city_production` already returns
+    (`GetPurchaseCost`, -1 when the game will not sell the item), and the `purchase`
+    action calls civ6-mcp's `purchase_item(city_id, UNIT|BUILDING, type, "YIELD_GOLD")`
+    (`CityManager.RequestCommand` with `CityCommandTypes.PURCHASE`). None of it has run
+    against the game. Check on the base game that: `City.purchase_costs` in a snapshot
+    matches the prices the city screen shows (items the game cannot sell are absent);
+    `purchase` of an affordable builder or warrior gives `OK:PURCHASED` and the unit is
+    there next turn (the game completes a purchase at the start of the next turn, so
+    expect the unit one snapshot later than in the fake game); gold drops by the price; a
+    second purchase in the same city on one turn is refused by the game (the legal list
+    does not stop it, so a refusal is `ok=False`, not a crash); and buying with a unit on
+    the city tile gives `ERR:STACKING_CONFLICT` rather than silently failing. Greedy
+    spends gold above 50 plus 10 per city, so the first sign it works is gold no longer
+    climbing past that cushion.
+
+11. **Districts (unverified live, base game).** Greedy never built districts because a
+    district needs a tile. Napoleon now reads placements through civ6-mcp's
+    `get_district_advisor(city_id, district_type)` (Lua `CityManager.GetOperationTargets`
+    with `CityOperationTypes.BUILD` and `PARAM_DISTRICT_TYPE`) and builds with
+    `set_city_production(city_id, "DISTRICT", type, target_x, target_y)` (`PARAM_X`,
+    `PARAM_Y`). The read runs only for a city with nothing in production, for campus,
+    commercial hub, industrial zone and holy site, once per city and district per turn
+    (the advisor has a budget of 20 calls a turn), and the top three tiles by adjacency
+    become `set_production` actions with `at`. Nothing has run against the game, and the
+    advisor Lua was written for the expansions. Check on the base game that: the advisor
+    returns `DPLOT|` lines (or an `ERR:` string, which drops the district without failing
+    the snapshot, so a district that never appears in `legal_actions` means the read
+    failed: look at it by hand); the tiles it lists are ones the game accepts; the
+    `set_city_production` call with coordinates answers `PRODUCING` and the city screen
+    shows the district on that tile; `CityInfo.districts` and `TileInfo.district` fill
+    `City.districts` and `Tile.district` once it is built (the names are unchecked, and
+    `city_center` is dropped); the library then shows up in the production list; and the
+    snapshot stays near its old cost, since the extra reads happen only on idle cities.
 
 Write what you find back into this file.

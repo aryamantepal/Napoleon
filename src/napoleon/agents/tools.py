@@ -11,8 +11,8 @@ from collections.abc import Callable
 from napoleon.agents.prompting import action_json
 from napoleon.hexgrid import distance
 from napoleon.schema import Coord, Snapshot
+from napoleon.sites import can_settle
 
-BAD_SITES = {"ocean", "mountains"}
 MIN_CITY_DISTANCE = 3
 
 TOOL_DOCS = """\
@@ -21,8 +21,9 @@ Lookup tools (they never change the game; each call uses one lookup):
 - inspect_unit {"unit_id": int}: one unit in detail, with its legal actions
 - inspect_city {"city_id": int}: one city in detail, with what it can build
 - list_options {"type": str?, "unit_id": int?, "city_id": int?}: legal actions, optionally
-  filtered by action type (move_unit, unit_command, set_production, set_research, set_civic,
-  end_turn) or by unit or city
+  filtered by action type (move_unit, unit_command, set_production, improve_tile, remove_feature,
+  set_policy, set_government, make_trade_route, purchase, set_research, set_civic, end_turn) or by
+  unit or city
 - find_city_sites {"unit_id": int?}: known tiles where a city could go, nearest first
 - threats {}: foreign units near your cities and units
 """
@@ -74,6 +75,8 @@ class SnapshotTools:
             return f"({coord.q},{coord.r}) is unknown: not revealed yet."
         bits = [tile.terrain]
         bits += [x for x in (tile.feature, tile.resource) if x]
+        if tile.improvement:
+            bits.append(f"improved with {tile.improvement}")
         if tile.river:
             bits.append("river")
         bits.append("owner " + (str(tile.owner) if tile.owner is not None else "none"))
@@ -100,6 +103,8 @@ class SnapshotTools:
             f"{unit.type} {unit.id}, player {unit.owner}, at ({unit.coord.q},{unit.coord.r}), "
             f"hp {unit.hp}, moves {unit.moves_left}/{unit.max_moves}"
             + (", fortified" if unit.fortified else "")
+            + (f", charges {unit.charges}" if unit.type == "builder" else "")
+            + (", on a trade route" if unit.on_route else "")
         ]
         if unit.owner == self.me:
             acts = [a for a in self.snap.legal_actions if getattr(a, "unit_id", None) == uid]
@@ -122,11 +127,16 @@ class SnapshotTools:
         ]
         if city.owner == self.me:
             items = [
-                a.item
+                a.item if a.at is None else f"{a.item} at ({a.at.q},{a.at.r})"
                 for a in self.snap.legal_actions
                 if getattr(a, "city_id", None) == cid and a.type == "set_production"
             ]
+            if city.districts:
+                out.append(f"districts: {', '.join(city.districts)}")
             out.append(f"can build: {', '.join(items) or 'nothing'}")
+            if city.purchase_costs:
+                prices = ", ".join(f"{i} {g}g" for i, g in sorted(city.purchase_costs.items()))
+                out.append(f"can buy with gold: {prices}")
         return "\n".join(out)
 
     def list_options(self, args: dict) -> str:
@@ -162,7 +172,7 @@ class SnapshotTools:
         sites = [
             t
             for t in self.snap.tiles
-            if t.terrain not in BAD_SITES
+            if can_settle(t.terrain)
             and t.owner is None
             and all(distance(t.coord, c) >= MIN_CITY_DISTANCE for c in cities)
         ]

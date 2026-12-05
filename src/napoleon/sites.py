@@ -7,6 +7,8 @@ with an ``_hills`` suffix (hills add one production). Unknown tiles count as ave
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from napoleon.hexgrid import neighbors
 from napoleon.schema import Coord, Snapshot
 
@@ -24,6 +26,14 @@ TERRAIN_VALUE = {
     "mountains": 0.0,
 }
 UNKNOWN_VALUE = 1.0
+WATER = {"ocean", "coast", "lake"}
+
+
+def can_settle(terrain: str) -> bool:
+    """Land a city can stand on: not water and not a mountain (civ6 names them ``*_mountain``)."""
+    return terrain not in WATER and "mountain" not in terrain
+
+
 MAX_VALUE = 4.0
 GOOD_SITE = 2.5  # a grassland or plains centre with ordinary land around it
 
@@ -49,3 +59,29 @@ def site_value(terrain: dict[Coord, str], at: Coord) -> float:
 
 def terrain_map(snap: Snapshot) -> dict[Coord, str]:
     return {t.coord: t.terrain for t in snap.tiles}
+
+
+def land_steps(snap: Snapshot, start: Coord, avoid: Collection[Coord] = ()) -> dict[Coord, int]:
+    """Steps from ``start`` to every known land tile reachable over known land.
+
+    Water, mountains and foreign borders block; so do tiles in ``avoid``. Movement costs
+    (hills, woods) are ignored: this picks a reachable target and a direction, not timing.
+    """
+    me = snap.player.id if getattr(snap, "player", None) is not None else None
+    land = {
+        t.coord
+        for t in snap.tiles
+        if can_settle(t.terrain) and getattr(t, "owner", None) in (None, me)
+    } - set(avoid)
+    land.add(start)
+    steps = {start: 0}
+    frontier = [start]
+    while frontier:
+        nxt = []
+        for c in frontier:
+            for n in neighbors(c):
+                if n in land and n not in steps:
+                    steps[n] = steps[c] + 1
+                    nxt.append(n)
+        frontier = nxt
+    return steps
