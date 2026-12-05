@@ -270,7 +270,7 @@ class TurnStats:
     answered: int = 0  # decisions a worker answered with one of its options
     changed: int = 0  # answers that differ from greedy's pick
     unusable: int = 0  # answers that were no option of the decision
-    played: int = 0  # changed picks played in place of greedy's
+    played: int = 0  # changed picks played in place of greedy's (buying nothing included)
     stale: int = 0  # changed picks the game no longer allowed when their turn came
     trimmed: int = 0  # decisions left to greedy to stay under the token cap
     greedy: int = 0  # steps greedy played
@@ -421,6 +421,7 @@ class MastabaAgent:
                 break
             if pick.action is None:  # the worker buys nothing here; ask greedy again
                 self._declined.add(int(key[1:]))
+                self._stats.played += 1
                 continue
             if self._playable(pick, view):
                 return self._play(pick)
@@ -611,10 +612,17 @@ class MastabaAgent:
                 for a, label in zip(choice.options, choice.labels, strict=True)
             ]
             return replace(choice, labels=tuple(planned))
-        options = [a for a in snap.legal_actions if isinstance(a, Purchase) and a.city_id == ref]
+        # Only what the gold above greedy's reserve can pay for: dearer picks would go stale.
+        spare = max(0, round(snap.player.gold - _reserve(snap)))
+        options = [
+            a
+            for a in snap.legal_actions
+            if isinstance(a, Purchase)
+            and a.city_id == ref
+            and city.purchase_costs.get(a.item, 0) <= spare
+        ]
         default = self._greedy_default(snap, options, [])
         ranked = _first(default, [None, *options])
-        spare = max(0, round(snap.player.gold - _reserve(snap)))
         title = f"buy with gold in {_city_text(city)}; {spare} gold to spare"
         return _make(key, "purchase", f"city {ref}", title, ranked, snap)
 
