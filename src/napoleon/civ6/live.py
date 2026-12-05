@@ -189,6 +189,17 @@ ADVISOR_OK_LUA = (
 )
 
 
+OBSOLETE_POLICIES_LUA = """
+local c = Players[Game.GetLocalPlayer()]:GetCulture()
+for p in GameInfo.Policies() do
+    if c:IsPolicyUnlocked(p.Index) and c.IsPolicyObsolete and c:IsPolicyObsolete(p.Index) then
+        print("OBSOLETE|" .. p.PolicyType)
+    end
+end
+print("{sentinel}")
+"""
+
+
 class LiveSource:
     """civ6-mcp's ``GameState`` plus the two reads ``Civ6Source`` adds."""
 
@@ -200,12 +211,14 @@ class LiveSource:
         load_timeout: float = 120.0,
         poll_every: float = 2.0,
         end_turn_timeout: float = 240.0,
+        stall_after: float = 20.0,
     ) -> None:
         self._gs = game_state
         self._lq = lua
         self.load_timeout = load_timeout
         self.poll_every = poll_every
         self.end_turn_timeout = end_turn_timeout
+        self.stall_after = stall_after
 
     async def load_game_save(self, save_name: str) -> str:
         """Load a save and return once the reloaded game answers reads.
@@ -284,16 +297,74 @@ class LiveSource:
                     break
                 await self._gs.send_envoy(target)
         if "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" in kinds:
-            assignments = pick_policies(await self._gs.get_policies())
+            assignments = pick_policies(await self.get_policies())
             if assignments:
-                await self._gs.set_policies(assignments)
+                await self.set_policies(assignments)
         try:
-            result: str = await asyncio.wait_for(self._gs.end_turn(), self.end_turn_timeout)
+            result = await self._end_turn_watched()
         except TimeoutError:
             # Most often an advisor popup that appeared mid-turn and holds the AI turns.
             await self.dismiss_advisor()
+            # After a mid-turn diplomacy pause civ6-mcp marks the end-turn request as in
+            # flight and never sends it again; if the game did not carry on, every later
+            # end_turn only waits. Clear the mark so the next one sends the request.
+            self._gs._pending_end_turn = False
+            self._gs._pending_end_turn_from = None
             return f"Error: end turn did not finish in {self.end_turn_timeout:.0f}s"
         return result
+
+    async def _turn_state(self) -> tuple[int, bool] | None:
+        """``(turn, our turn still active)`` from GameCore, safe while the AI moves."""
+        code = (
+            "local id = Game.GetLocalPlayer and Game.GetLocalPlayer() or 0 "
+            "print(Game.GetCurrentGameTurn() .. '|' .. tostring(Players[id]:IsTurnActive())) "
+            f'print("{self._lq.SENTINEL}")'
+        )
+        try:
+            lines = await self._gs.conn.execute_read(code)
+        except Exception:
+            return None
+        for line in lines:
+            turn, _, active = line.partition("|")
+            if turn.isdigit():
+                return int(turn), active == "true"
+        return None
+
+    async def _end_turn_watched(self) -> str:
+        """civ6-mcp's end_turn, abandoned early when the turn plainly did not end.
+
+        civ6-mcp waits up to ten minutes for the turn number to move. When the game
+        refuses to end the turn (a unit whose automated move just finished needs
+        orders, a popup), it is still our turn and nothing will change, so after
+        ``stall_after`` seconds of that this gives up and says what blocks the turn.
+        """
+        before = await self._turn_state()
+        task = asyncio.ensure_future(self._gs.end_turn())
+        waited = 0.0
+        try:
+            while waited < self.end_turn_timeout:
+                done, _ = await asyncio.wait({task}, timeout=self.poll_every * 2.5)
+                if done:
+                    reply: str = task.result()
+                    return reply
+                waited += self.poll_every * 2.5
+                if before is None or waited < self.stall_after:
+                    continue
+                now = await self._turn_state()
+                if now is not None and now == (before[0], True):
+                    task.cancel()
+                    self._gs._pending_end_turn = False
+                    self._gs._pending_end_turn_from = None
+                    blockers = await self.end_turn_blockers()
+                    what = "; ".join(f"{k}: {m}" for k, m in blockers) or "none reported"
+                    return (
+                        f"Error: the turn did not end after {waited:.0f}s, "
+                        f"it is still our turn. Blockers: {what}"
+                    )
+            raise TimeoutError
+        finally:
+            if not task.done():
+                task.cancel()
 
     async def dismiss_advisor(self) -> bool:
         """Press OK on a tutorial advisor popup, which holds every AI turn until answered.
@@ -328,6 +399,35 @@ class LiveSource:
         lines = await self._gs.conn.execute_write(self._lq.build_end_turn_blocking_query())
         blockers: list[tuple[str, str]] = self._lq.parse_end_turn_blocking(lines)
         return blockers
+
+    async def get_policies(self) -> Any:
+        """civ6-mcp's policy status without obsolete policies.
+
+        civ6-mcp lists every unlocked policy, including ones a later civic made obsolete;
+        the game refuses those without an error (SILENT_FAILURE), which left a slot empty
+        and the turn blocked on "Fill Policy Slot".
+        """
+        status = await self._gs.get_policies()
+        lines = await self._gs.conn.execute_write(
+            OBSOLETE_POLICIES_LUA.replace("{sentinel}", self._lq.SENTINEL)
+        )
+        obsolete = {line.split("|")[1] for line in lines if line.startswith("OBSOLETE|")}
+        if obsolete:
+            status.available_policies = [
+                p for p in status.available_policies if p.policy_type not in obsolete
+            ]
+        return status
+
+    async def set_policies(self, assignments: dict[int, str]) -> str:
+        """civ6-mcp's set_policies, after closing any open diplomacy screen.
+
+        With a leader's dialog open the game refuses policy changes without an error.
+        Live turn 283: Egypt's dialog stayed open, the empty slot stayed empty, and the
+        turn never ended, so the end-turn settling never ran.
+        """
+        await self._settle_diplomacy()
+        reply: str = await self._gs.set_policies(assignments)
+        return reply
 
     async def ready_unit_ids(self) -> list[int]:
         lines: list[str] = await self._gs.conn.execute_write(

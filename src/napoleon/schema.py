@@ -25,6 +25,13 @@ Gold (``Player.gold``) buys what a city could build: ``Purchase`` finishes the i
 ``City.purchase_costs`` gives the gold price of each item a city can buy this turn, and a
 ``Purchase`` is legal only when the player can afford it (one per city per turn in the fake
 game). Run files older than schema 0.6 have no ``purchase_costs`` and load with none.
+
+Districts (campus, commercial hub, ...) take a tile. ``SetProduction.at`` names the tile for a
+district item; every other item leaves it unset. A district's buildings (library needs a
+campus) are offered only once the city has the district. ``City.districts`` lists the
+districts a city has, ``City.production_at`` the tile of the district in the works, and
+``Tile.district`` marks a tile that holds one. A district placement is only offered at the few
+best tiles. Run files older than schema 0.7 have none of these and load with their defaults.
 """
 
 from __future__ import annotations
@@ -33,7 +40,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "0.6"
+SCHEMA_VERSION = "0.7"
 
 
 class _Model(BaseModel):
@@ -71,6 +78,7 @@ class Tile(_Model):
     resource: str | None = None
     river: bool = False
     improvement: str | None = None
+    district: str | None = None
     owner: int | None = None
     visible: bool = True
 
@@ -99,6 +107,8 @@ class City(_Model):
     production: str | None = None
     production_progress: float = 0.0
     production_cost: float | None = None
+    production_at: Coord | None = None  # tile of the district in production
+    districts: tuple[str, ...] = ()
     is_capital: bool = False
     hp: int = 100
     purchase_costs: dict[str, int] = Field(default_factory=dict)  # item -> gold price now
@@ -204,6 +214,7 @@ class SetProduction(_Model):
     type: Literal["set_production"] = "set_production"
     city_id: int
     item: str
+    at: Coord | None = None  # the tile, for a district item
 
 
 class ImproveTile(_Model):

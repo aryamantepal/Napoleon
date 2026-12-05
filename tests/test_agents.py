@@ -182,3 +182,29 @@ def test_greedy_idle_city_builds_a_building_before_another_builder():
     agent._jobs_left = lambda s: 0
     legal = set(snap.legal_actions)
     assert agent._production(snap, 1, legal).item == "water_mill"
+
+
+def test_greedy_does_not_repeat_an_action_the_game_refused_this_turn():
+    from napoleon.schema import StepResult
+
+    env = CivEnv(FakeCivGame(max_turns=20))
+    snap = env.reset("default", 0)
+    agent = GreedyAgent()
+    agent.reset(0)
+    first = agent.act(snap)
+    agent.observe_result(first, StepResult(ok=False, error="CANNOT_PURCHASE|unknown"), snap)
+    assert agent.act(snap).action != first.action
+
+
+def test_greedy_stops_trying_policies_after_one_is_refused():
+    from napoleon.agents.base import Decision
+    from napoleon.schema import SetPolicy, StepResult
+
+    env = CivEnv(FakeCivGame(max_turns=20))
+    snap = env.reset("default", 0)
+    agent = GreedyAgent()
+    agent.reset(0)
+    a, b = SetPolicy(slot=0, policy="discipline"), SetPolicy(slot=1, policy="god_king")
+    snap = snap.model_copy(update={"legal_actions": (a, b, *snap.legal_actions)})
+    agent.observe_result(Decision(a, "x"), StepResult(ok=False, error="SILENT_FAILURE"), snap)
+    assert not isinstance(agent.act(snap).action, SetPolicy)

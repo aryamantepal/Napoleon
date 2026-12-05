@@ -212,4 +212,23 @@ The numbered notes below say what each check does, for fixing a failure by hand.
     spends gold above 50 plus 10 per city, so the first sign it works is gold no longer
     climbing past that cushion.
 
+11. **Districts (unverified live, base game).** Greedy never built districts because a
+    district needs a tile. Napoleon now reads placements through civ6-mcp's
+    `get_district_advisor(city_id, district_type)` (Lua `CityManager.GetOperationTargets`
+    with `CityOperationTypes.BUILD` and `PARAM_DISTRICT_TYPE`) and builds with
+    `set_city_production(city_id, "DISTRICT", type, target_x, target_y)` (`PARAM_X`,
+    `PARAM_Y`). The read runs only for a city with nothing in production, for campus,
+    commercial hub, industrial zone and holy site, once per city and district per turn
+    (the advisor has a budget of 20 calls a turn), and the top three tiles by adjacency
+    become `set_production` actions with `at`. Nothing has run against the game, and the
+    advisor Lua was written for the expansions. Check on the base game that: the advisor
+    returns `DPLOT|` lines (or an `ERR:` string, which drops the district without failing
+    the snapshot, so a district that never appears in `legal_actions` means the read
+    failed: look at it by hand); the tiles it lists are ones the game accepts; the
+    `set_city_production` call with coordinates answers `PRODUCING` and the city screen
+    shows the district on that tile; `CityInfo.districts` and `TileInfo.district` fill
+    `City.districts` and `Tile.district` once it is built (the names are unchecked, and
+    `city_center` is dropped); the library then shows up in the production list; and the
+    snapshot stays near its old cost, since the extra reads happen only on idle cities.
+
 Write what you find back into this file.

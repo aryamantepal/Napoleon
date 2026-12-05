@@ -208,7 +208,10 @@ def test_end_turn_that_hangs_is_an_error():
         return []
 
     src.end_turn_blockers = no_blockers
+    gs._pending_end_turn, gs._pending_end_turn_from = True, 13
     assert is_error(asyncio.run(src.end_turn()))
+    # civ6-mcp's in-flight mark is cleared, so the next end_turn sends the request again.
+    assert gs._pending_end_turn is False and gs._pending_end_turn_from is None
 
 
 def test_pick_pantheon_prefers_wide_play_and_falls_back_to_the_first():
@@ -231,3 +234,83 @@ def test_pick_envoy_piles_onto_the_favourite():
     status = SimpleNamespace(city_states=[a, b])
     assert [pick_envoy(status), pick_envoy(status)] == [12, 12]
     assert pick_envoy(SimpleNamespace(city_states=[])) is None
+
+
+def test_obsolete_policies_are_not_offered():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from napoleon.civ6.live import LiveSource
+
+    class Conn:
+        async def execute_write(self, code):
+            return ["OBSOLETE|POLICY_GOD_KING", "DONE"]
+
+    class GS:
+        conn = Conn()
+
+        async def get_policies(self):
+            return NS(
+                slots=[],
+                available_policies=[
+                    NS(policy_type="POLICY_GOD_KING"),
+                    NS(policy_type="POLICY_LAND_SURVEYORS"),
+                ],
+            )
+
+    src = LiveSource(GS(), NS(SENTINEL="DONE"))
+    status = asyncio.run(src.get_policies())
+    assert [p.policy_type for p in status.available_policies] == ["POLICY_LAND_SURVEYORS"]
+
+
+def test_policies_are_set_after_open_diplomacy_is_answered():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from napoleon.civ6.live import LiveSource
+
+    calls = []
+
+    class GS:
+        open = [NS(other_player_id=4)]
+
+        async def get_diplomacy_sessions(self):
+            return self.open
+
+        async def diplomacy_respond(self, pid, answer):
+            calls.append(("respond", pid))
+            self.open = []
+
+        async def get_pending_deals(self):
+            return []
+
+        async def set_policies(self, assignments):
+            calls.append(("set", assignments))
+            return "POLICIES_SET"
+
+    asyncio.run(LiveSource(GS(), NS(SENTINEL="DONE")).set_policies({1: "POLICY_X"}))
+    assert calls == [("respond", 4), ("set", {1: "POLICY_X"})]
+
+
+def test_end_turn_gives_up_early_when_it_is_still_our_turn():
+    class Conn:
+        async def execute_read(self, code):
+            return ["30|true", "END"]
+
+    class GS:
+        conn = Conn()
+        _pending_end_turn = True
+        _pending_end_turn_from = 30
+
+        async def end_turn(self):
+            await asyncio.sleep(10)
+
+    src = LiveSource(GS(), lua=SimpleNamespace(SENTINEL="END"), poll_every=0.01, stall_after=0.05)
+
+    async def blockers():
+        return [("ENDTURN_BLOCKING_UNITS", "Command Units")]
+
+    src.end_turn_blockers = blockers
+    out = asyncio.run(src._end_turn_watched())
+    assert out.startswith("Error: the turn did not end") and "Command Units" in out
+    assert src._gs._pending_end_turn is False

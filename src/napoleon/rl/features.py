@@ -29,7 +29,8 @@ TYPES = ("move_unit", "unit_command", "set_production", "set_research", "set_civ
 COMMANDS = ("fortify", "skip", "found_city")
 # The vocabulary the shipped checkpoints were trained on. Builders, policies, improvements and
 # the later techs are not in it, so their actions get the global features and no name feature:
-# a neutral row, never a crash.
+# a neutral row, never a crash. Districts (set_production with a tile) are in that group:
+# the shape stays, and every tile choice for a district looks alike to a trained policy.
 NAMES = (
     "warrior",
     "settler",
