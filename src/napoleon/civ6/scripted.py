@@ -39,6 +39,8 @@ GOVERNMENTS = {
 }
 GOVERNMENT_TURN = 6
 BUILDER_CHARGES = 3
+TRADE_CAPACITY = 1  # route slots the scripted player has
+TRADE_TURNS = 10  # turns a route runs before its trader is free again
 
 
 def _feature(x: int, y: int) -> str | None:
@@ -113,6 +115,8 @@ class ScriptedSource:
         self.government = "GOVERNMENT_CHIEFDOM"
         self.slots: list[str | None] = [None, None]
         self.considered = False
+        self.trade_capacity = TRADE_CAPACITY
+        self.routes: dict[int, tuple[int, int, int]] = {}  # trader index -> (x, y, turns left)
         self._next_unit = 3
         return f"Loaded {save_name}"
 
@@ -255,6 +259,32 @@ class ScriptedSource:
         kind = self._slot_types()[slot]
         return [p for p in POLICIES if p[0] not in self.slots and kind in (p[2], "SLOT_WILDCARD")]
 
+    async def get_trade_routes(self) -> NS:
+        traders = [
+            NS(unit_id=i, on_route=True, route_dest="Paris", is_domestic=True)
+            for i in sorted(self.routes)
+        ]
+        for u in self.units.values():
+            if u.unit_type == "UNIT_TRADER" and u.unit_index not in self.routes:
+                # Like the live game: TraderInfo carries the full unit id, not the index.
+                traders.append(NS(unit_id=u.unit_id, x=u.x, y=u.y, has_moves=True, on_route=False))
+        return NS(
+            capacity=self.trade_capacity,
+            active_count=len(self.routes),
+            traders=traders,
+            ghost_count=0,
+        )
+
+    async def get_trade_destinations(self, unit_index: int) -> list[NS]:
+        u = self._by_index(unit_index)
+        if u is None or not self._city_at(u.x, u.y):
+            return []
+        return [
+            NS(city_name=c.name, owner_name="Domestic", x=c.x, y=c.y, is_domestic=True)
+            for c in self.cities.values()
+            if (c.x, c.y) != (u.x, u.y)
+        ]
+
     async def get_policies(self) -> NS:
         name, kinds = GOVERNMENTS[self.government]
         slots = [
@@ -361,6 +391,23 @@ class ScriptedSource:
         self.cities[city_id].currently_building = item_name
         return f"PRODUCING|{item_name}"
 
+    async def make_trade_route(self, unit_index: int, target_x: int, target_y: int) -> str:
+        self.calls.append(("make_trade_route", unit_index, target_x, target_y))
+        u = self._by_index(unit_index)
+        if u is None or u.unit_type != "UNIT_TRADER":
+            return "Error: ERR:UNIT_NOT_FOUND"
+        if u.moves_remaining <= 0:
+            return "Error: ERR:NO_MOVES|Trader has no moves remaining"
+        if self._city_at(target_x, target_y) is None:
+            return f"Error: ERR:NO_CITY|No city at ({target_x},{target_y})"
+        if len(self.routes) >= self.trade_capacity:
+            return "Error: ERR:CAPACITY_FULL|Trade routes at capacity"
+        if (target_x, target_y) == (u.x, u.y) or not self._city_at(u.x, u.y):
+            return f"Error: ERR:CANNOT_START_ROUTE|no route to ({target_x},{target_y})"
+        self.routes[unit_index] = (target_x, target_y, TRADE_TURNS)
+        u.moves_remaining = 0
+        return f"OK:TRADE_ROUTE_STARTED|to Paris at ({target_x},{target_y})"
+
     async def set_research(self, tech_name: str) -> str:
         self.calls.append(("set_research", tech_name))
         if tech_name not in {t for _, t, _ in TECHS}:
@@ -437,8 +484,9 @@ class ScriptedSource:
                 c.currently_building = "NONE"
         self.turn += 1
         self.orders.clear()
+        self.routes = {i: (x, y, left - 1) for i, (x, y, left) in self.routes.items() if left > 1}
         for u in self.units.values():
-            u.moves_remaining = u.max_moves
+            u.moves_remaining = 0.0 if u.unit_index in self.routes else u.max_moves
         return f"Turn {self.turn - 1} ended. Now turn {self.turn}."
 
     def give_builder(self, x: int, y: int) -> NS:
@@ -462,6 +510,31 @@ class ScriptedSource:
         self.units[uid] = builder
         self._next_unit += 1
         return builder
+
+    def give_trader(self, x: int, y: int) -> NS:
+        """Add a trader at plot (x, y)."""
+        uid = 65536 + self._next_unit
+        trader = NS(
+            unit_id=uid,
+            unit_index=self._next_unit,
+            name="Trader",
+            unit_type="UNIT_TRADER",
+            x=x,
+            y=y,
+            moves_remaining=2.0,
+            max_moves=2.0,
+            health=100,
+            max_health=100,
+            combat_strength=0,
+            build_charges=0,
+            valid_improvements=[],
+        )
+        self.units[uid] = trader
+        self._next_unit += 1
+        return trader
+
+    def _city_at(self, x: int, y: int) -> NS | None:
+        return next((c for c in self.cities.values() if (c.x, c.y) == (x, y)), None)
 
     # Helpers ---------------------------------------------------------------------
 
