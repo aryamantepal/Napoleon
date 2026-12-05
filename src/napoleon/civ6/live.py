@@ -345,7 +345,8 @@ class LiveSource:
             while waited < self.end_turn_timeout:
                 done, _ = await asyncio.wait({task}, timeout=self.poll_every * 2.5)
                 if done:
-                    return task.result()
+                    reply: str = task.result()
+                    return reply
                 waited += self.poll_every * 2.5
                 if before is None or waited < self.stall_after:
                     continue
@@ -425,7 +426,8 @@ class LiveSource:
         turn never ended, so the end-turn settling never ran.
         """
         await self._settle_diplomacy()
-        return await self._gs.set_policies(assignments)
+        reply: str = await self._gs.set_policies(assignments)
+        return reply
 
     async def ready_unit_ids(self) -> list[int]:
         lines: list[str] = await self._gs.conn.execute_write(

@@ -629,14 +629,17 @@ class GreedyAgent:
             return None
         likes = DISTRICT_LIKES.get(district, frozenset())
 
-        def adjacency(a: SetProduction) -> int:
-            return sum(
+        def rank(a: SetProduction) -> tuple[int, int, int]:
+            at = a.at
+            assert at is not None  # options hold only placements
+            adjacency = sum(
                 1
-                for n in neighbors(a.at)
+                for n in neighbors(at)
                 if n in tiles and likes & {tiles[n].terrain, tiles[n].feature, tiles[n].improvement}
             )
+            return adjacency, -at.q, -at.r
 
-        return max(options, key=lambda a: (adjacency(a), -a.at.q, -a.at.r))
+        return max(options, key=rank)
 
     def _production(self, snap: Snapshot, city_id: int, legal: set[Action]) -> SetProduction:
         city = next(c for c in snap.cities if c.id == city_id)
