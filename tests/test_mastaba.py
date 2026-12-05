@@ -266,6 +266,7 @@ def test_a_changed_pick_replaces_greedys_step(tmp_path):
 def test_workers_choose_among_greedys_own_top_picks(tmp_path):
     blocks: list[tuple[str, list[str]]] = []
     purchases: list[tuple[int, list[int]]] = []  # (gold to spare, prices offered)
+    keep_gold: list[bool] = []  # a purchase is asked only when greedy buys; keeping is last
 
     def record(key, prompt):
         block = prompt.split(f"[{key}]", 1)[1].split("\n[", 1)[0].split("\n\n", 1)[0]
@@ -273,6 +274,8 @@ def test_workers_choose_among_greedys_own_top_picks(tmp_path):
         if key[0] == "b":
             spare = int(re.search(r"(\d+) gold to spare", block)[1])
             purchases.append((spare, [int(g) for g in re.findall(r"for (\d+) gold", block)]))
+            labels = re.findall(r"^  \d+ (.+)$", block, re.MULTILINE)
+            keep_gold.append(labels[-1] == "buy nothing" and "nothing" not in labels[0])
         return 0
 
     play(tmp_path, MastabaAgent(ScriptedClient(Stub(pick=record))), "ranked", turns=100)
@@ -283,6 +286,7 @@ def test_workers_choose_among_greedys_own_top_picks(tmp_path):
     production = [opts for k, opts in ranked if k[0] == "c"]
     assert production and not any(UNIT_ITEMS & set(opts) for opts in production)
     assert purchases and all(max(prices) <= spare for spare, prices in purchases)
+    assert all(keep_gold)
 
 
 def test_batching_cuts_the_call_count(tmp_path):
