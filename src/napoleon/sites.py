@@ -7,6 +7,8 @@ with an ``_hills`` suffix (hills add one production). Unknown tiles count as ave
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from napoleon.hexgrid import neighbors
 from napoleon.schema import Coord, Snapshot
 
@@ -59,7 +61,7 @@ def terrain_map(snap: Snapshot) -> dict[Coord, str]:
     return {t.coord: t.terrain for t in snap.tiles}
 
 
-def land_steps(snap: Snapshot, start: Coord, avoid=()) -> dict[Coord, int]:
+def land_steps(snap: Snapshot, start: Coord, avoid: Collection[Coord] = ()) -> dict[Coord, int]:
     """Steps from ``start`` to every known land tile reachable over known land.
 
     Water and mountains block; so do tiles in ``avoid``. Movement costs (hills, woods) are

@@ -10,6 +10,8 @@ trader to the farthest of its own cities.
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from napoleon.agents.base import Decision
 from napoleon.hexgrid import distance, neighbors
 from napoleon.schema import (
@@ -26,6 +28,7 @@ from napoleon.schema import (
     SetProduction,
     SetResearch,
     Snapshot,
+    StepResult,
     Tile,
     Unit,
     UnitCommand,
@@ -101,7 +104,7 @@ CIVILIAN_TYPES = {"settler", "builder", "trader", "missionary", "apostle", "inqu
 UNKNOWN_OWNER = -1  # civ6: a foreign civ's unit seen without its owner (at peace unless at war)
 
 
-def hostile(unit, me: int) -> bool:
+def hostile(unit: Unit, me: int) -> bool:
     """A unit to fear: foreign, armed, and a barbarian or a known enemy owner.
 
     Civ6 snapshots give other civs' units owner -1; greedy never declares war, so those
@@ -154,7 +157,7 @@ class GreedyAgent:
             self._sent.add(key)
         return decision
 
-    def observe_result(self, decision: Decision, result, nxt: Snapshot) -> None:
+    def observe_result(self, decision: Decision, result: StepResult, nxt: Snapshot) -> None:
         """Remember where a city was refused for being too close to one we can't see."""
         a = decision.action
         if (
@@ -209,9 +212,9 @@ class GreedyAgent:
                 if site is not None:
                     step = self._first_step(snap, u.coord, site, enemies)
                     if step is not None:
-                        best = next((a for a in moves if a.to == step), None)
-                        if best is not None:
-                            return Decision(best, f"settler {u.id} heads for a city site at {site}")
+                        hop = next((a for a in moves if a.to == step), None)
+                        if hop is not None:
+                            return Decision(hop, f"settler {u.id} heads for a city site at {site}")
                     best = min(moves, key=lambda a: (distance(a.to, site), a.to.q, a.to.r))
                     if distance(best.to, site) < distance(u.coord, site):
                         return Decision(best, f"settler {u.id} heads for a city site at {site}")
@@ -301,7 +304,9 @@ class GreedyAgent:
         return min(sites, key=lambda c: (distance(start, c), c.q, c.r))
 
     @staticmethod
-    def _first_step(snap: Snapshot, start: Coord, goal: Coord, avoid) -> Coord | None:
+    def _first_step(
+        snap: Snapshot, start: Coord, goal: Coord, avoid: Collection[Coord]
+    ) -> Coord | None:
         """The neighbour of ``start`` on a shortest land path to ``goal``, if there is one."""
         back = land_steps(snap, goal, avoid=avoid)
         if start not in back:
@@ -424,7 +429,9 @@ class GreedyAgent:
             ]
             if routes:
 
-                def reach(a: MakeTradeRoute, u=u, coords=coords) -> tuple[int, int]:
+                def reach(
+                    a: MakeTradeRoute, u: Unit = u, coords: dict[int, Coord] = coords
+                ) -> tuple[int, int]:
                     return distance(u.coord, coords[a.target_city_id]), a.target_city_id
 
                 best = max(routes, key=reach)

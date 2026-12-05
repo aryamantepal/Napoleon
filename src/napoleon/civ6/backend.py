@@ -259,7 +259,7 @@ class Civ6Backend:
 def _stuck_move(result: str) -> bool:
     """civ6-mcp's move reply when the unit went nowhere: ``...from:X,Y|now_at:X,Y|BLOCKED``."""
     m = re.search(r"from:(-?\d+,-?\d+)\|now_at:(-?\d+,-?\d+)\|BLOCKED", result)
-    return bool(m) and m[1] == m[2]
+    return m is not None and m[1] == m[2]
 
 
 def _clip(text: str) -> str:
