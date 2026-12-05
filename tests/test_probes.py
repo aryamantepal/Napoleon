@@ -104,7 +104,10 @@ def test_a_policy_change_changes_the_fingerprint(monkeypatch):
 
     probe = get_probe("greedy")
     before = fingerprint(probe, ROOT)
-    monkeypatch.setattr(greedy, "BUILD_ORDER", tuple(reversed(greedy.BUILD_ORDER)))
+    # Greedy builds builders before buildings now, so its probe games may never reach a
+    # building; the order it researches in shows from the first turn.
+    order = greedy.GOALS["science"]["tech"]
+    monkeypatch.setitem(greedy.GOALS["science"], "tech", tuple(reversed(order)))
     assert fingerprint(probe, ROOT) != before
 
 

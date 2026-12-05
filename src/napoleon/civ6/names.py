@@ -12,6 +12,10 @@ PREFIXES = (
     "TERRAIN_",
     "FEATURE_",
     "RESOURCE_",
+    "IMPROVEMENT_",
+    "POLICY_",
+    "GOVERNMENT_",
+    "SLOT_",
 )
 
 
@@ -33,3 +37,15 @@ def tech_type(name: str) -> str:
 
 def civic_type(name: str) -> str:
     return "CIVIC_" + name.upper()
+
+
+def improvement_type(name: str) -> str:
+    return "IMPROVEMENT_" + name.upper()
+
+
+def policy_type(name: str) -> str:
+    return "POLICY_" + name.upper()
+
+
+def government_type(name: str) -> str:
+    return "GOVERNMENT_" + name.upper()

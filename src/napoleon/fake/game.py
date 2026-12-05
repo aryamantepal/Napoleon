@@ -4,6 +4,10 @@ It is not a Civ VI simulation. It keeps the parts of the shape that matter for t
 adapter and the agents: a fogged hex map, units that move and found cities, cities that
 grow and build, tech and civic trees, turn blockers, a rival, score and victory
 progress. Same scenario and seed always give the same game.
+
+Tiles can carry a feature (woods, rainforest, marsh), a resource and an improvement.
+Builders build improvements and chop features; policies go in the slots of the current
+government.
 """
 
 from __future__ import annotations
@@ -20,10 +24,16 @@ from napoleon.schema import (
     Contact,
     Coord,
     EndTurn,
+    Government,
+    ImproveTile,
     MoveUnit,
     Player,
+    PolicySlot,
+    RemoveFeature,
     ResearchState,
     SetCivic,
+    SetGovernment,
+    SetPolicy,
     SetProduction,
     SetResearch,
     Snapshot,
@@ -48,12 +58,101 @@ TERRAIN_YIELDS: dict[str, Yields] = {
 IMPASSABLE = {"ocean", "mountains"}
 MOVE_COST = {"hills": 2}
 
-UNIT_MOVES = {"settler": 2, "warrior": 2}
+UNIT_MOVES = {"settler": 2, "warrior": 2, "builder": 2}
+
+# Builders, tile features, resources and improvements. A builder works the tile it stands
+# on, inside the player's borders, and is used up after BUILDER_CHARGES jobs.
+BUILDER_CHARGES = 3
+CHOP_PRODUCTION = 20  # one-time production for the nearest city when a feature is removed
+OWN_RADIUS = 2  # tiles around a city that it owns, works and lets builders improve
+# feature -> (share of eligible land, terrains it can sit on, yield bonus)
+FEATURES: dict[str, tuple[float, frozenset[str], Yields]] = {
+    "woods": (0.14, frozenset({"grassland", "plains", "tundra", "hills"}), Yields(production=1)),
+    "rainforest": (0.05, frozenset({"grassland", "plains"}), Yields(food=1)),
+    "marsh": (0.05, frozenset({"grassland"}), Yields(food=1)),
+}
+_FLAT = frozenset({"grassland", "plains"})
+# resource -> (share, terrains, features it may sit under, yield bonus)
+RESOURCES: dict[str, tuple[float, frozenset[str], frozenset[str | None], Yields]] = {
+    "wheat": (0.05, _FLAT, frozenset({None}), Yields(food=1)),
+    "cattle": (0.04, _FLAT, frozenset({None}), Yields(food=1)),
+    "stone": (0.04, frozenset({"plains", "hills"}), frozenset({None}), Yields(production=1)),
+    "sugar": (0.03, _FLAT, frozenset({None}), Yields(food=1)),
+    "deer": (
+        0.04,
+        frozenset({"tundra", "plains"}),
+        frozenset({None, "woods"}),
+        Yields(production=1),
+    ),
+}
+# improvement -> (yield bonus, tech needed, terrains, features it tolerates, resources it
+# tolerates). A feature that is not tolerated has to be removed first.
+IMPROVEMENTS: dict[
+    str, tuple[Yields, str | None, frozenset[str], frozenset[str | None], frozenset[str | None]]
+] = {
+    "farm": (
+        Yields(food=1),
+        "pottery",
+        frozenset({"grassland", "plains", "tundra"}),
+        frozenset({None}),
+        frozenset({None, "wheat"}),
+    ),
+    "mine": (
+        Yields(production=2),
+        "mining",
+        frozenset({"hills"}),
+        frozenset({None}),
+        frozenset({None}),
+    ),
+    "quarry": (
+        Yields(production=2),
+        "mining",
+        frozenset({"plains", "hills"}),
+        frozenset({None}),
+        frozenset({"stone"}),
+    ),
+    "pasture": (Yields(production=1), None, _FLAT, frozenset({None}), frozenset({"cattle"})),
+    "plantation": (
+        Yields(food=1, gold=1),
+        "pottery",
+        _FLAT,
+        frozenset({None}),
+        frozenset({"sugar"}),
+    ),
+    "camp": (
+        Yields(production=1, gold=1),
+        None,
+        frozenset({"tundra", "plains"}),
+        frozenset({None, "woods"}),
+        frozenset({"deer"}),
+    ),
+}
+
+# Governments: name -> (slot types, civic that unlocks it). The player starts in chiefdom.
+GOVERNMENTS: dict[str, tuple[tuple[str, ...], str | None]] = {
+    "chiefdom": (("economic", "military"), None),
+    "oligarchy": (("economic", "economic", "military"), "code_of_laws"),
+    "classical_republic": (
+        ("economic", "economic", "diplomatic", "wildcard"),
+        "political_philosophy",
+    ),
+}
+START_GOVERNMENT = "chiefdom"
+# Policies: name -> (slot type, civic that unlocks it). A wildcard slot takes any type.
+POLICIES: dict[str, tuple[str, str]] = {
+    "colonization": ("economic", "code_of_laws"),  # settlers and builders build 50% faster
+    "discipline": ("military", "code_of_laws"),  # warriors build 50% faster
+    "urban_planning": ("economic", "craftsmanship"),  # +1 production per city
+    "tax_collection": ("economic", "early_empire"),  # +2 gold per city
+    "literacy": ("economic", "political_philosophy"),  # +25% science
+    "diplomatic_service": ("diplomatic", "political_philosophy"),  # +1 culture per city
+}
 
 # item -> (cost, required tech or None)
 PRODUCTION: dict[str, tuple[int, str | None]] = {
     "warrior": (30, None),
     "settler": (60, None),
+    "builder": (30, None),
     "monument": (40, None),
     "granary": (50, "pottery"),
     "library": (60, "writing"),
@@ -68,6 +167,12 @@ TECHS: dict[str, tuple[int, tuple[str, ...]]] = {
     "bronze_working": (35, ("mining",)),
     "currency": (50, ("writing",)),
     "mathematics": (60, ("currency", "bronze_working")),
+    "masonry": (40, ()),
+    "irrigation": (50, ("pottery",)),
+    "astronomy": (80, ("mathematics",)),
+    "construction": (90, ("masonry", "currency")),
+    "education": (110, ("astronomy", "writing")),
+    "engineering": (130, ("construction", "mathematics")),
 }
 CIVICS: dict[str, tuple[int, tuple[str, ...]]] = {
     "code_of_laws": (20, ()),
@@ -77,7 +182,7 @@ CIVICS: dict[str, tuple[int, tuple[str, ...]]] = {
 }
 
 # Combat. A unit attacks by moving onto an enemy unit's tile.
-UNIT_STRENGTH = {"settler": 0, "warrior": 20}
+UNIT_STRENGTH = {"settler": 0, "warrior": 20, "builder": 0}
 FORTIFY_BONUS = 6
 CITY_STRENGTH = 15
 MAX_HP = 100
@@ -113,6 +218,7 @@ class _Unit:
     fortified: bool = False
     skipped: bool = False
     hp: int = MAX_HP
+    charges: int = 0
 
 
 @dataclass
@@ -197,14 +303,22 @@ class FakeCivGame:
         self.met_rival = False
         self.tech = _Tree(TECHS)
         self.civics = _Tree(CIVICS)
+        self.government = START_GOVERNMENT
+        self.policies: list[str | None] = [None] * len(GOVERNMENTS[START_GOVERNMENT][0])
+        self.offered: set[str] = set()  # governments unlocked but not yet considered
         self.units: dict[int, _Unit] = {}
         self.cities: dict[int, _City] = {}
         self._next_id = 1
         self.terrain = self._generate_map()
         self._rings: dict[tuple[int, int, int], tuple[Coord, ...]] = {}
-        self._tiles: dict[tuple[int, int, int | None, bool], Tile] = {}
+        self._tiles: dict[tuple, Tile] = {}
         self.revealed: set[Coord] = set()
         self._place_start()
+        self.features: dict[Coord, str] = {}
+        self.resources: dict[Coord, str] = {}
+        self.improvements: dict[Coord, str] = {}
+        self._yield_cache: dict[Coord, tuple[float, float, float]] = {}
+        self._place_features(seed)
         self._update_sight()
         self._initialized = True
 
@@ -234,6 +348,7 @@ class FakeCivGame:
                 moves_left=u.moves_left if u.owner == self.PLAYER else 0,
                 max_moves=UNIT_MOVES[u.type],
                 fortified=u.fortified,
+                charges=u.charges,
             )
             for u in sorted(self.units.values(), key=lambda u: u.id)
             if u.owner == self.PLAYER or u.coord in visible
@@ -260,6 +375,7 @@ class FakeCivGame:
             units=units,
             tech=self.tech.state(),
             civics=self.civics.state(),
+            government=self._government_view(),
             contacts=contacts,
             tiles=tiles,
             victory_progress={
@@ -282,6 +398,16 @@ class FakeCivGame:
             city = self.cities[action.city_id]
             city.production = action.item
             return StepResult(ok=True, events=(f"{city.name} now building {action.item}",))
+        if isinstance(action, ImproveTile):
+            return self._improve(action)
+        if isinstance(action, RemoveFeature):
+            return self._chop(action)
+        if isinstance(action, SetPolicy):
+            self.policies[action.slot] = action.policy
+            self._yield_cache.clear()
+            return StepResult(ok=True, events=(f"slotted {action.policy}",))
+        if isinstance(action, SetGovernment):
+            return self._set_government(action)
         if isinstance(action, SetResearch):
             self.tech.current = action.tech
             return StepResult(ok=True, events=(f"researching {action.tech}",))
@@ -359,9 +485,32 @@ class FakeCivGame:
             self.terrain[start] = "desert"
             self._new_unit("settler", start)
 
+    def _place_features(self, seed: int) -> None:
+        """Scatter features and resources. Its own rng keeps the map and the game rng as
+        they were before tiles had features, so old seeds still give the same game."""
+        frng = random.Random(f"{self.scenario}:{seed}:features")
+        busy = {u.coord for u in self.units.values()} | {c.coord for c in self.cities.values()}
+        for c in sorted(self.terrain, key=lambda c: (c.q, c.r)):
+            t = self.terrain[c]
+            roll, res = frng.random(), frng.random()
+            if t in IMPASSABLE or any(distance(c, b) <= 1 for b in busy):
+                continue
+            low = 0.0
+            for name, (share, terrains, _) in FEATURES.items():
+                if low <= roll < low + share and t in terrains:
+                    self.features[c] = name
+                low += share
+            low = 0.0
+            for name, (share, terrains, feats, _) in RESOURCES.items():
+                if low <= res < low + share and t in terrains and self.features.get(c) in feats:
+                    self.resources[c] = name
+                low += share
+
     def _new_unit(self, kind: str, coord: Coord, owner: int = PLAYER) -> _Unit:
         unit = _Unit(id=self._take_id(), owner=owner, type=kind, coord=coord, moves_left=0)
         unit.moves_left = UNIT_MOVES[kind]
+        if kind == "builder":
+            unit.charges = BUILDER_CHARGES
         self.units[unit.id] = unit
         return unit
 
@@ -387,20 +536,27 @@ class FakeCivGame:
     # Views -----------------------------------------------------------------------------
 
     def _owners(self) -> dict[Coord, int]:
-        """Tile -> owner for every tile next to a city; the first city founded wins a tie."""
+        """Tile -> owner for every tile near a city; the first city founded wins a tie."""
         owners: dict[Coord, int] = {}
         for city in self.cities.values():
-            for c in self._ring(city.coord, 1):
+            for c in self._ring(city.coord, OWN_RADIUS):
                 owners.setdefault(c, city.owner)
         return owners
 
     def _tile(self, c: Coord, owner: int | None, visible: bool) -> Tile:
-        """Tiles are immutable and terrain never changes after setup, so reuse them."""
-        key = (c.q, c.r, owner, visible)
+        """Tiles are immutable, so reuse them until a feature or improvement changes."""
+        feature, improvement = self.features.get(c), self.improvements.get(c)
+        key = (c.q, c.r, owner, visible, feature, improvement)
         hit = self._tiles.get(key)
         if hit is None:
             hit = self._tiles[key] = Tile(
-                coord=c, terrain=self.terrain[c], owner=owner, visible=visible
+                coord=c,
+                terrain=self.terrain[c],
+                feature=feature,
+                resource=self.resources.get(c),
+                improvement=improvement,
+                owner=owner,
+                visible=visible,
             )
         return hit
 
@@ -427,23 +583,56 @@ class FakeCivGame:
         if rival.coord in seen:
             self.met_rival = True
 
+    def _tile_yield(self, c: Coord) -> tuple[float, float, float]:
+        """(food, production, gold) of a tile: terrain, feature, resource and improvement."""
+        hit = self._yield_cache.get(c)
+        if hit is None:
+            parts = [TERRAIN_YIELDS[self.terrain[c]]]
+            if c in self.features:
+                parts.append(FEATURES[self.features[c]][2])
+            if c in self.resources:
+                parts.append(RESOURCES[self.resources[c]][3])
+            if c in self.improvements:
+                parts.append(IMPROVEMENTS[self.improvements[c]][0])
+            hit = self._yield_cache[c] = (
+                sum(y.food for y in parts),
+                sum(y.production for y in parts),
+                sum(y.gold for y in parts),
+            )
+        return hit
+
+    def _slotted(self) -> set[str]:
+        return {p for p in self.policies if p}
+
     def _city_yields(self, city: _City) -> Yields:
         center = TERRAIN_YIELDS[self.terrain[city.coord]]
         food, prod, gold = 2 + center.food, 1 + center.production, 2 + center.gold
         worked = sorted(
-            (c for c in within(city.coord, 1) if c != city.coord and c in self.terrain),
-            key=lambda c: (
-                -(TERRAIN_YIELDS[self.terrain[c]].food + TERRAIN_YIELDS[self.terrain[c]].production)
-            ),
+            (c for c in self._ring(city.coord, OWN_RADIUS) if c != city.coord),
+            key=lambda c: -(self._tile_yield(c)[0] + self._tile_yield(c)[1]),
         )[: city.population]
         for c in worked:
-            y = TERRAIN_YIELDS[self.terrain[c]]
-            food, prod, gold = food + y.food, prod + y.production, gold + y.gold
+            f, p, g = self._tile_yield(c)
+            food, prod, gold = food + f, prod + p, gold + g
         if "granary" in city.buildings:
             food += 1
         science = 1 + 0.5 * city.population + (2 if "library" in city.buildings else 0)
         culture = 1 + (2 if "monument" in city.buildings else 0)
+        slotted = self._slotted()
+        prod += "urban_planning" in slotted
+        gold += 2 * ("tax_collection" in slotted)
+        science *= 1.25 if "literacy" in slotted else 1
+        culture += "diplomatic_service" in slotted
         return Yields(food=food, production=prod, gold=gold, science=science, culture=culture)
+
+    def _prod_mult(self, item: str) -> float:
+        """Policy bonus to production toward ``item``."""
+        slotted = self._slotted()
+        if item in ("settler", "builder") and "colonization" in slotted:
+            return 1.5
+        if item == "warrior" and "discipline" in slotted:
+            return 1.5
+        return 1.0
 
     def _city_view(self, city: _City) -> City:
         cost = PRODUCTION[city.production][0] if city.production else None
@@ -510,13 +699,65 @@ class FakeCivGame:
             out.append(Blocker(kind="research_needed", message="choose a tech"))
         if self.cities and self.civics.current is None and self.civics.available():
             out.append(Blocker(kind="civic_needed", message="choose a civic"))
+        for slot, policy in enumerate(self.policies):
+            if policy is None and self._fits(slot):
+                kind = GOVERNMENTS[self.government][0][slot]
+                out.append(
+                    Blocker(kind="policy_needed", ref_id=slot, message=f"fill {kind} slot {slot}")
+                )
+        if self.offered:
+            out.append(Blocker(kind="policy_needed", message="consider a new government"))
         return tuple(out)
+
+    def _unlocked_policies(self) -> list[str]:
+        done = set(self.civics.completed)
+        return [p for p, (_, civic) in POLICIES.items() if civic in done]
+
+    def _unlocked_governments(self) -> list[str]:
+        done = set(self.civics.completed)
+        return [g for g, (_, civic) in GOVERNMENTS.items() if civic is None or civic in done]
+
+    def _fits(self, slot: int) -> list[str]:
+        """Unlocked policies not yet slotted that slot ``slot`` accepts."""
+        kind = GOVERNMENTS[self.government][0][slot]
+        used = self._slotted()
+        return [
+            p
+            for p in self._unlocked_policies()
+            if p not in used and kind in (POLICIES[p][0], "wildcard")
+        ]
+
+    def _government_view(self) -> Government:
+        kinds = GOVERNMENTS[self.government][0]
+        return Government(
+            current=self.government,
+            slots=tuple(
+                PolicySlot(index=i, type=k, policy=self.policies[i]) for i, k in enumerate(kinds)
+            ),
+            unlocked=tuple(self._unlocked_policies()),
+            available=tuple(g for g in self._unlocked_governments() if g != self.government),
+        )
+
+    def _improvements_here(self, c: Coord) -> list[str]:
+        if c in self.improvements:
+            return []
+        terrain, feature = self.terrain[c], self.features.get(c)
+        resource = self.resources.get(c)
+        return [
+            name
+            for name, (_, tech, terrains, feats, ress) in IMPROVEMENTS.items()
+            if (tech is None or tech in self.tech.completed)
+            and terrain in terrains
+            and feature in feats
+            and resource in ress
+        ]
 
     def _legal_actions(self, blockers: tuple[Blocker, ...]) -> tuple[Action, ...]:
         acts: list[Action] = []
         occupied = {u.coord for u in self.units.values()}
         enemies = {u.coord for u in self.units.values() if u.owner != self.PLAYER}
         foreign = {c.coord for c in self.cities.values() if c.owner != self.PLAYER}
+        owners = self._owners()
         for u in sorted(self.units.values(), key=lambda u: u.id):
             if u.owner != self.PLAYER or u.moves_left <= 0:
                 continue
@@ -531,6 +772,14 @@ class FakeCivGame:
                 acts.append(UnitCommand(unit_id=u.id, command="fortify"))
             if u.type == "settler" and self._can_found(u.coord):
                 acts.append(UnitCommand(unit_id=u.id, command="found_city"))
+            own_land = owners.get(u.coord) == self.PLAYER and self._city_at(u.coord) is None
+            if u.type == "builder" and u.charges > 0 and own_land:
+                acts += [
+                    ImproveTile(unit_id=u.id, improvement=i)
+                    for i in self._improvements_here(u.coord)
+                ]
+                if u.coord in self.features:
+                    acts.append(RemoveFeature(unit_id=u.id))
         for c in sorted(self.cities.values(), key=lambda c: c.id):
             if c.owner != self.PLAYER:
                 continue
@@ -540,6 +789,13 @@ class FakeCivGame:
         if self.cities:
             acts += [SetResearch(tech=t) for t in self.tech.available() if t != self.tech.current]
             acts += [SetCivic(civic=t) for t in self.civics.available() if t != self.civics.current]
+            for slot, held in enumerate(self.policies):
+                acts += [SetPolicy(slot=slot, policy=p) for p in self._fits(slot) if p != held]
+            acts += [
+                SetGovernment(government=g)
+                for g in self._unlocked_governments()
+                if g != self.government or self.offered
+            ]
         if not blockers:
             acts.append(EndTurn())
         return tuple(acts)
@@ -558,6 +814,56 @@ class FakeCivGame:
         if self.met_rival and not before:
             events.append("met Carthage")
         return StepResult(ok=True, events=tuple(events))
+
+    def _spend_charge(self, u: _Unit) -> None:
+        u.charges -= 1
+        u.moves_left = 0
+        if u.charges <= 0:
+            del self.units[u.id]
+
+    def _improve(self, action: ImproveTile) -> StepResult:
+        u = self.units[action.unit_id]
+        self.improvements[u.coord] = action.improvement
+        self._yield_cache.pop(u.coord, None)
+        self._spend_charge(u)
+        return StepResult(
+            ok=True,
+            events=(f"builder {u.id} built a {action.improvement} at ({u.coord.q}, {u.coord.r})",),
+        )
+
+    def _chop(self, action: RemoveFeature) -> StepResult:
+        u = self.units[action.unit_id]
+        feature = self.features.pop(u.coord)
+        self._yield_cache.pop(u.coord, None)
+        city = min(
+            (c for c in self.cities.values() if c.owner == self.PLAYER),
+            key=lambda c: (distance(c.coord, u.coord), c.id),
+        )
+        city.production_progress += CHOP_PRODUCTION
+        self._spend_charge(u)
+        return StepResult(
+            ok=True,
+            events=(
+                f"builder {u.id} cleared {feature}: {city.name} +{CHOP_PRODUCTION} production",
+            ),
+        )
+
+    def _set_government(self, action: SetGovernment) -> StepResult:
+        self.offered.clear()
+        if action.government == self.government:
+            return StepResult(ok=True, events=(f"kept {self.government}",))
+        old = [p for p in self.policies if p]
+        self.government = action.government
+        kinds = GOVERNMENTS[action.government][0]
+        self.policies = [None] * len(kinds)
+        # Cards that still fit move to the first free slot that takes them.
+        for p in old:
+            for i, k in enumerate(kinds):
+                if self.policies[i] is None and k in (POLICIES[p][0], "wildcard"):
+                    self.policies[i] = p
+                    break
+        self._yield_cache.clear()
+        return StepResult(ok=True, events=(f"changed government to {action.government}",))
 
     def _unit_at(self, c: Coord) -> _Unit | None:
         return next((u for u in self.units.values() if u.coord == c), None)
@@ -748,7 +1054,7 @@ class FakeCivGame:
                 city.food_stored = 0.0
             # Production
             if city.production:
-                city.production_progress += y.production
+                city.production_progress += y.production * self._prod_mult(city.production)
                 cost = PRODUCTION[city.production][0]
                 if city.production_progress >= cost:
                     events.append(self._complete(city))
@@ -758,6 +1064,10 @@ class FakeCivGame:
             events.append(f"discovered {done}")
         if done := self.civics.add(culture):
             events.append(f"adopted {done}")
+            for g, (_, civic) in GOVERNMENTS.items():
+                if civic == done:
+                    self.offered.add(g)
+                    events.append(f"{g} is available")
         # The rival grows on a fixed schedule so contact scores move.
         if self.turn % 2 == 0:
             self.rival_score += 1

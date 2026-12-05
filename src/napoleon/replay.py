@@ -28,7 +28,10 @@ def _frame(snap: Snapshot) -> dict[str, Any]:
         "player": snap.player.id,
         "score": snap.player.score,
         "gold": round(snap.player.gold, 1),
-        "tiles": [[t.coord.q, t.coord.r, t.terrain, t.owner, int(t.visible)] for t in snap.tiles],
+        "tiles": [
+            [t.coord.q, t.coord.r, t.terrain, t.owner, int(t.visible), t.feature, t.improvement]
+            for t in snap.tiles
+        ],
         "units": [[u.id, u.owner, u.type, u.coord.q, u.coord.r, u.hp] for u in snap.units],
         "cities": [
             [c.id, c.owner, c.name, c.coord.q, c.coord.r, c.population, c.production]
@@ -125,7 +128,7 @@ def build_replay(run: Run) -> dict[str, Any]:
             "final_score": m.final_score,
         },
         "frame_fields": {
-            "tiles": ["q", "r", "terrain", "owner", "visible"],
+            "tiles": ["q", "r", "terrain", "owner", "visible", "feature", "improvement"],
             "units": ["id", "owner", "type", "q", "r", "hp"],
             "cities": ["id", "owner", "name", "q", "r", "population", "production"],
         },
