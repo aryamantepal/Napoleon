@@ -451,7 +451,7 @@ class ScriptedSource:
         if item_type == "DISTRICT" and target_x is None:
             return "Error: ERR:MISSING_COORDS|a district needs target_x and target_y"
         self.cities[city_id].currently_building = item_name
-        if target_x is not None:
+        if target_x is not None and target_y is not None:
             self.district_target[city_id] = (target_x, target_y)
         return f"PRODUCING|{item_name}"
 

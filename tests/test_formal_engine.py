@@ -37,6 +37,7 @@ from napoleon.fake.game import (  # noqa: E402
     BUILDINGS,
     CITY_STRENGTH,
     CIVICS,
+    DISTRICTS,
     FORTIFY_BONUS,
     HEAL_PER_TURN,
     IMPASSABLE,
@@ -507,7 +508,8 @@ def _room(g, city):
 @given(
     pop=st.integers(1, 6),
     food=st.floats(0, 60, allow_nan=False),
-    item=st.sampled_from(sorted(PRODUCTION)),
+    # Districts take a tile, not room for a unit; tests/test_districts.py covers them.
+    item=st.sampled_from(sorted(set(PRODUCTION) - set(DISTRICTS))),
     prog=st.floats(0, 70, allow_nan=False),
     crowd=st.integers(0, 7),
 )
