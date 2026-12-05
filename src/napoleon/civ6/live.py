@@ -139,7 +139,7 @@ PANTHEON_PREFERENCE = (
 
 def pick_pantheon(status: Any) -> str | None:
     """The most preferred belief on offer, else the first one, else None."""
-    offered = [b.belief_type for b in getattr(status, "available_beliefs", None) or ()]
+    offered: list[str] = [b.belief_type for b in getattr(status, "available_beliefs", None) or ()]
     if getattr(status, "has_pantheon", False) or not offered:
         return None
     rank = {b: i for i, b in enumerate(PANTHEON_PREFERENCE)}
@@ -153,7 +153,8 @@ def pick_envoy(status: Any) -> int | None:
         return None
     best = max(states, key=lambda c: (c.envoys_sent, -c.player_id))
     best.envoys_sent += 1  # so several tokens in one turn keep piling on the same one
-    return best.player_id
+    player_id: int = best.player_id
+    return player_id
 
 
 # Starts a load of save {name} (with or without .Civ6Save). The list arrives as an
