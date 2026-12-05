@@ -274,7 +274,8 @@ def test_workers_choose_among_greedys_own_top_picks(tmp_path):
     play(tmp_path, MastabaAgent(ScriptedClient(Stub(pick=record))), "ranked", turns=100)
     ranked = [(k, opts) for k, opts in blocks if k[0] in "cu"]
     assert ranked and all(2 <= len(opts) <= 3 for _, opts in ranked)
-    assert not any({"skip", "fortify"} & set(opts[1:]) for _, opts in ranked)  # idling: only 0
+    errands = {"move", "attack", "skip", "fortify"}  # only ever greedy's own pick
+    assert not any(errands & set(opts[1:]) for _, opts in ranked)
     production = [opts for k, opts in ranked if k[0] == "c"]
     assert production and not any(UNIT_ITEMS & set(opts) for opts in production)
 
