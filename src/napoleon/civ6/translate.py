@@ -277,14 +277,20 @@ def _government(raw: RawState, look: Lookup) -> Government:
         for s in status.slots
     )
     for p in status.available_policies:
-        look.policies[short(p.policy_type)] = p.policy_type
-        look.policy_kinds[short(p.policy_type)] = short(p.slot_type) or "wildcard"
+        name = short(p.policy_type)
+        if name is not None:
+            look.policies[name] = p.policy_type
+            look.policy_kinds[name] = short(p.slot_type) or "wildcard"
     for s in status.slots:
         if s.current_policy:
-            look.policies[short(s.current_policy)] = s.current_policy
+            name = short(s.current_policy)
+            if name is not None:
+                look.policies[name] = s.current_policy
     look.government = short(status.government_type)
     for kind, _ in raw.governments:
-        look.governments[short(kind)] = kind
+        name = short(kind)
+        if name is not None:
+            look.governments[name] = kind
     unlocked = tuple(
         dict.fromkeys(
             [s.policy for s in slots if s.policy]

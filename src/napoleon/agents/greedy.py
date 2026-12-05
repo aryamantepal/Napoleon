@@ -247,7 +247,7 @@ class GreedyAgent:
     # Builders ------------------------------------------------------------------------
 
     def _builder(
-        self, snap: Snapshot, legal: set, u, enemies: set, claimed: set
+        self, snap: Snapshot, legal: set[Action], u: Unit, enemies: set[Coord], claimed: set[Coord]
     ) -> Decision | None:
         """Improve this tile, chop it for a city's big build, or walk to the next job."""
         here = next((t for t in snap.tiles if t.coord == u.coord), None)
@@ -266,15 +266,15 @@ class GreedyAgent:
         near_enemy = any(distance(u.coord, e) <= 2 for e in enemies)
         if near_enemy and moves and snap.cities:
             home = min((c.coord for c in snap.cities), key=lambda c: distance(c, u.coord))
-            best = min(moves, key=lambda a: (distance(a.to, home), a.to.q, a.to.r))
-            if distance(best.to, home) < distance(u.coord, home):
-                return Decision(best, f"builder {u.id} retreats from an enemy")
+            step = min(moves, key=lambda a: (distance(a.to, home), a.to.q, a.to.r))
+            if distance(step.to, home) < distance(u.coord, home):
+                return Decision(step, f"builder {u.id} retreats from an enemy")
         target = self._job(snap, u.coord, claimed)
         if target is not None and moves:
             claimed.add(target)
-            best = min(moves, key=lambda a: (distance(a.to, target), a.to.q, a.to.r))
-            if distance(best.to, target) < distance(u.coord, target):
-                return Decision(best, f"builder {u.id} heads for a job at {target}")
+            step = min(moves, key=lambda a: (distance(a.to, target), a.to.q, a.to.r))
+            if distance(step.to, target) < distance(u.coord, target):
+                return Decision(step, f"builder {u.id} heads for a job at {target}")
         return None  # nothing to build: the unit gets a skip like any idle unit
 
     def _chop_wanted(self, snap: Snapshot, at: Coord) -> bool:
@@ -354,9 +354,12 @@ class GreedyAgent:
         held = {s.index: s.policy for s in snap.government.slots}
         best = None
         for a in snap.legal_actions:
-            if not isinstance(a, SetPolicy) or held.get(a.slot) is None:
+            if not isinstance(a, SetPolicy):
                 continue
-            gain = self._value(snap, a.policy) - self._value(snap, held[a.slot])
+            current = held.get(a.slot)
+            if current is None:
+                continue
+            gain = self._value(snap, a.policy) - self._value(snap, current)
             if gain > 0 and (best is None or gain > best[0]):
                 best = (gain, a)
         if best is None:
