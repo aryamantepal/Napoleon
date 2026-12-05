@@ -196,4 +196,20 @@ The numbered notes below say what each check does, for fixing a failure by hand.
    city-state destinations are offered too, under a negative city id taken from the plot.
    The agents decide nothing about which: greedy picks the farthest domestic city.
 
+10. **Buying with gold (unverified live).** Napoleon adds no Lua and no extra read: each
+    city's price list is the `gold_cost` civ6-mcp's `list_city_production` already returns
+    (`GetPurchaseCost`, -1 when the game will not sell the item), and the `purchase`
+    action calls civ6-mcp's `purchase_item(city_id, UNIT|BUILDING, type, "YIELD_GOLD")`
+    (`CityManager.RequestCommand` with `CityCommandTypes.PURCHASE`). None of it has run
+    against the game. Check on the base game that: `City.purchase_costs` in a snapshot
+    matches the prices the city screen shows (items the game cannot sell are absent);
+    `purchase` of an affordable builder or warrior gives `OK:PURCHASED` and the unit is
+    there next turn (the game completes a purchase at the start of the next turn, so
+    expect the unit one snapshot later than in the fake game); gold drops by the price; a
+    second purchase in the same city on one turn is refused by the game (the legal list
+    does not stop it, so a refusal is `ok=False`, not a crash); and buying with a unit on
+    the city tile gives `ERR:STACKING_CONFLICT` rather than silently failing. Greedy
+    spends gold above 50 plus 10 per city, so the first sign it works is gold no longer
+    climbing past that cushion.
+
 Write what you find back into this file.

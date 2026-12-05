@@ -209,3 +209,25 @@ def test_end_turn_that_hangs_is_an_error():
 
     src.end_turn_blockers = no_blockers
     assert is_error(asyncio.run(src.end_turn()))
+
+
+def test_pick_pantheon_prefers_wide_play_and_falls_back_to_the_first():
+    from napoleon.civ6.live import pick_pantheon
+
+    def status(*names, has=False):
+        beliefs = [SimpleNamespace(belief_type=n) for n in names]
+        return SimpleNamespace(has_pantheon=has, available_beliefs=beliefs)
+
+    assert pick_pantheon(status("BELIEF_X", "BELIEF_GOD_OF_THE_FORGE")) == "BELIEF_GOD_OF_THE_FORGE"
+    assert pick_pantheon(status("BELIEF_X", "BELIEF_Y")) == "BELIEF_X"
+    assert pick_pantheon(status("BELIEF_X", has=True)) is None
+
+
+def test_pick_envoy_piles_onto_the_favourite():
+    from napoleon.civ6.live import pick_envoy
+
+    a = SimpleNamespace(player_id=12, envoys_sent=1)
+    b = SimpleNamespace(player_id=13, envoys_sent=0)
+    status = SimpleNamespace(city_states=[a, b])
+    assert [pick_envoy(status), pick_envoy(status)] == [12, 12]
+    assert pick_envoy(SimpleNamespace(city_states=[])) is None

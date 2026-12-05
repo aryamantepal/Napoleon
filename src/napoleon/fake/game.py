@@ -30,6 +30,7 @@ from napoleon.schema import (
     MoveUnit,
     Player,
     PolicySlot,
+    Purchase,
     RemoveFeature,
     ResearchState,
     SetCivic,
@@ -145,6 +146,13 @@ TRADE_PRODUCTION = 1.0
 TRADE_GOLD = 3.0
 TRADE_GOLD_PER_DISTANCE = 3
 CITIES_PER_EXTRA_ROUTE = 3
+
+# Buying with gold. An item costs PURCHASE_COST_FACTOR times its production cost in gold, is
+# finished at once (a unit appears, a building completes). Production progress stays in the
+# city, but buying the item it is building clears the queue so the city asks for new orders.
+# A city can buy once per turn. A settler still needs a city of
+# population 2 and takes one pop; a unit needs a free tile in or beside the city.
+PURCHASE_COST_FACTOR = 2
 
 # Governments: name -> (slot types, civic that unlocks it). The player starts in chiefdom.
 GOVERNMENTS: dict[str, tuple[tuple[str, ...], str | None]] = {
@@ -317,6 +325,7 @@ class FakeCivGame:
         self.rng = random.Random(f"{scenario}:{seed}")
         self.turn = 1
         self.gold = 10.0 if scenario == "default" else 0.0
+        self._bought: set[int] = set()  # cities that bought something this turn
         self.rival_score = 0
         self.kills = 0
         self.max_turns = self._configured_turns
@@ -428,6 +437,8 @@ class FakeCivGame:
             return self._chop(action)
         if isinstance(action, MakeTradeRoute):
             return self._make_route(action)
+        if isinstance(action, Purchase):
+            return self._purchase(action)
         if isinstance(action, SetPolicy):
             self.policies[action.slot] = action.policy
             self._yield_cache.clear()
@@ -681,6 +692,7 @@ class FakeCivGame:
             production_cost=cost,
             is_capital=city.is_capital,
             hp=city.hp,
+            purchase_costs={i: self._price(i) for i in self._purchasable(city)},
         )
 
     def _empire_yields(self) -> Yields:
@@ -763,6 +775,49 @@ class FakeCivGame:
                 continue
             out.append(item)
         return out
+
+    @staticmethod
+    def _price(item: str) -> int:
+        return PURCHASE_COST_FACTOR * PRODUCTION[item][0]
+
+    def _purchasable(self, city: _City) -> list[str]:
+        """What the city could buy right now, affordable or not."""
+        if city.owner != self.PLAYER or city.id in self._bought:
+            return []
+        room = self._spawn_spot(city) is not None
+        return [i for i in self._buildable(city) if i in BUILDINGS or room]
+
+    def _purchase(self, action: Purchase) -> StepResult:
+        city = self.cities[action.city_id]
+        price = self._price(action.item)
+        self.gold -= price
+        self._bought.add(city.id)
+        if city.production == action.item:
+            city.production = None
+        if action.item in BUILDINGS:
+            city.buildings.add(action.item)
+            self._yield_cache.clear()
+            return StepResult(
+                ok=True, events=(f"{city.name} bought {action.item} for {price} gold",)
+            )
+        if action.item == "settler":
+            city.population = max(1, city.population - 1)
+        spot = self._spawn_spot(city)
+        assert spot is not None
+        self._new_unit(action.item, spot)
+        return StepResult(ok=True, events=(f"{city.name} bought {action.item} for {price} gold",))
+
+    def _spawn_spot(self, city: _City) -> Coord | None:
+        """The city tile if free, else a free passable neighbour, else None."""
+        occupied = {u.coord for u in self.units.values()}
+        if city.coord not in occupied:
+            return city.coord
+        free = [
+            n
+            for n in neighbors(city.coord)
+            if n in self.terrain and self.terrain[n] not in IMPASSABLE and n not in occupied
+        ]
+        return free[0] if free else None
 
     def _blockers(self) -> tuple[Blocker, ...]:
         out: list[Blocker] = []
@@ -870,6 +925,11 @@ class FakeCivGame:
             for item in self._buildable(c):
                 if item != c.production:
                     acts.append(SetProduction(city_id=c.id, item=item))
+            acts += [
+                Purchase(city_id=c.id, item=item)
+                for item in self._purchasable(c)
+                if self._price(item) <= self.gold
+            ]
         if self.cities:
             acts += [SetResearch(tech=t) for t in self.tech.available() if t != self.tech.current]
             acts += [SetCivic(civic=t) for t in self.civics.available() if t != self.civics.current]
@@ -1168,6 +1228,7 @@ class FakeCivGame:
             u.skipped = False
         for city in self.cities.values():
             city.hp = min(MAX_HP, city.hp + HEAL_PER_TURN)
+        self._bought.clear()
         self.turn += 1
         self._update_sight()
         over = self._done()
@@ -1182,19 +1243,11 @@ class FakeCivGame:
             city.buildings.add(item)
             city.production = None
             return f"{city.name} built {item}"
-        spot = city.coord
-        occupied = {u.coord for u in self.units.values()}
-        if spot in occupied:
-            free = [
-                n
-                for n in neighbors(spot)
-                if n in self.terrain and self.terrain[n] not in IMPASSABLE and n not in occupied
-            ]
-            if not free:
-                # Keep the progress so the unit appears once a tile frees up.
-                city.production_progress += PRODUCTION[item][0]
-                return f"{city.name} finished {item} but had no room; it waits"
-            spot = free[0]
+        spot = self._spawn_spot(city)
+        if spot is None:
+            # Keep the progress so the unit appears once a tile frees up.
+            city.production_progress += PRODUCTION[item][0]
+            return f"{city.name} finished {item} but had no room; it waits"
         if item == "settler":  # paid when the settler appears, so waiting for room is free
             city.population = max(1, city.population - 1)
         self._new_unit(item, spot)

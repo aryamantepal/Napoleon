@@ -40,6 +40,10 @@ Rules of the game:
   turns, then the trader is free to start another. The number of routes you can run at
   once is the trade capacity; routes running is trade used. A trader on a route is
   busy, and a trade slot nobody uses earns nothing.
+- Gold buys things. purchase finishes a unit or building in a city at once, for twice its
+  production cost; each city's price list is shown as "can buy" (the fake game allows one
+  purchase per city per turn), and only affordable purchases are legal. Gold left unspent
+  does nothing, but keep a small cushion.
 - Blockers must be resolved before end_turn is allowed: give idle units orders (fortify or
   skip), pick production for idle cities, pick research and civics when asked, and fill empty
   policy slots (policy_needed).
@@ -49,7 +53,7 @@ Rules of the game:
   blockers are clear, do any clearly useful action, then end the turn. Switching production
   or research back and forth, or moving units around without a purpose, wastes steps.
 
-There are exactly eleven actions, with exactly these fields:
+There are exactly twelve actions, with exactly these fields:
 {"type":"move_unit","unit_id":<int>,"to":{"q":<int>,"r":<int>}}
 {"type":"unit_command","unit_id":<int>,"command":"fortify" | "skip" | "found_city"}
 {"type":"set_production","city_id":<int>,"item":"<item name>"}
@@ -58,6 +62,7 @@ There are exactly eleven actions, with exactly these fields:
 {"type":"set_policy","slot":<int>,"policy":"<policy name>"}
 {"type":"set_government","government":"<government name>"}
 {"type":"make_trade_route","unit_id":<int>,"target_city_id":<int>}
+{"type":"purchase","city_id":<int>,"item":"<item name>"}
 {"type":"set_research","tech":"<tech name>"}
 {"type":"set_civic","civic":"<civic name>"}
 {"type":"end_turn"}
@@ -72,6 +77,9 @@ Strategy:
 - Builders are among the most valuable units: they raise tile yields with improvements, chop
   woods, rainforest and marsh for production (best when a city is building a settler or
   another big item), and unlock eurekas where the game has them. Keep one or two per city.
+- Spend surplus gold: buy a settler while you are still founding cities, builders when you
+  are short of them, a trader while routes are not full, then buildings. Keep a reserve of
+  about fifty gold plus ten per city.
 - Keep every trade route slot in use: build traders until trade used reaches trade
   capacity, send each idle trader on a route at once, and start the next route as soon as
   one ends. Unused trade routes are money thrown away.
@@ -136,6 +144,11 @@ def render_snapshot(
             f"- city {c.id} {c.name} at ({c.coord.q},{c.coord.r}), pop {c.population}, "
             f"hp {c.hp}, building {build}, yields: {_yields(c.yields)}"
             + (", capital" if c.is_capital else "")
+            + (
+                ", can buy: " + ", ".join(f"{i} {g}g" for i, g in sorted(c.purchase_costs.items()))
+                if c.purchase_costs
+                else ""
+            )
         )
     mine = [u for u in snap.units if u.owner == me]
     other = [u for u in snap.units if u.owner != me]
