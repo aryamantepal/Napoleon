@@ -13,7 +13,8 @@ an advisor over many small workers so that one model can run a whole empire.
   only that first pick may be a move, skip or fortify, so a unit chooses between greedy's
   errand and founding, improving or trading where it stands. A city whose greedy pick is a unit (a
   guard, settler or builder it needs) is not asked; otherwise it chooses among buildings and
-  districts. Offering every legal action let a small model's changes cost a fifth of greedy's
+  districts. A city buys with gold only where greedy would: its top purchases or keeping the
+  gold. Offering every legal action let a small model's changes cost a fifth of greedy's
   score. With ``batch`` on (the default) every worker of a turn shares one LLM call.
 - ``GreedyAgent`` drives every step: it proposes, and when the worker for that city or unit
   changed greedy's pick the worker's pick is played instead. Greedy plays on for what the
@@ -621,8 +622,13 @@ class MastabaAgent:
             and a.city_id == ref
             and city.purchase_costs.get(a.item, 0) <= spare
         ]
-        default = self._greedy_default(snap, options, [])
-        ranked = _first(default, [None, *options])
+        # Greedy's own top purchases, or keeping the gold. Greedy buys a builder only when
+        # short of them; offered every item, qwen3:8b bought the cheap builder 77 times in
+        # 12 games.
+        ranked = self._greedy_ranked(snap, options, [])
+        if not ranked:
+            return None  # greedy would keep its gold: nothing to choose
+        ranked.append(None)
         title = f"buy with gold in {_city_text(city)}; {spare} gold to spare"
         return _make(key, "purchase", f"city {ref}", title, ranked, snap)
 
@@ -916,10 +922,6 @@ def _does_something(a: Action) -> bool:
     if isinstance(a, UnitCommand):
         return a.command not in ("skip", "fortify")
     return not isinstance(a, MoveUnit)
-
-
-def _first(default, options: list) -> list:
-    return [default, *(a for a in options if a != default)]
 
 
 def _by_worker(choices: list[Choice]) -> list[list[Choice]]:
