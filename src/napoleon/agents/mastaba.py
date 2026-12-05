@@ -9,8 +9,9 @@ an advisor over many small workers so that one model can run a whole empire.
   until the next call.
 - Workers pick actions: one per city (production and purchases) and one per unit group
   (settlers, builders, military, traders). Each decision offers, by number, the greedy agent's
-  own top picks for that city or unit, at most three and one per intent (one move, one tile
-  per district), its first pick marked as the default. A city whose greedy pick is a unit (a
+  own top picks for that city or unit, at most three, its first pick marked as the default;
+  only that first pick may be a move, skip or fortify, so a unit chooses between greedy's
+  errand and founding, improving or trading where it stands. A city whose greedy pick is a unit (a
   guard, settler or builder it needs) is not asked; otherwise it chooses among buildings and
   districts. Offering every legal action let a small model's changes cost a fifth of greedy's
   score. With ``batch`` on (the default) every worker of a turn shares one LLM call.
@@ -623,19 +624,25 @@ class MastabaAgent:
         options: list[Action],
         blockers: list[Blocker],
     ) -> list[Action]:
-        """Greedy's first ``TOP_PICKS`` choices among ``options``, one per intent: its pick,
-        then its pick with that intent taken away, and so on. A production item is one
-        intent at every tile, and so is moving a unit: greedy's second-best step is the same
-        errand by a worse path. Skip and fortify are offered only as greedy's first pick: as
-        a fallback they leave a unit idle, and a small model picks them often."""
+        """Greedy's first ``TOP_PICKS`` choices among ``options``: its pick, then its pick
+        with that one taken away, and so on; a production item goes at every tile at once.
+        Only greedy's first pick may be a move, skip or fortify. As fallbacks they are
+        errands without a reason (a second-best step, a builder walking off its job, a unit
+        left idle), and a small model picks them often: on 12 seeds, 149 of the 222 changes
+        it played sent a builder away from the improvement greedy was about to build."""
         ranked: list[Action] = []
         rest = list(options)
         while rest and len(ranked) < TOP_PICKS:
             pick = self._greedy_default(snap, rest, blockers)
-            if pick is None or (ranked and _idle(pick)):
+            if pick is None or (ranked and not _does_something(pick)):
                 break
             ranked.append(pick)
-            rest = [a for a in rest if _intent(a) != _intent(pick) and not _idle(a)]
+            item = getattr(pick, "item", None)
+            rest = [
+                a
+                for a in rest
+                if a != pick and _does_something(a) and (item is None or a.item != item)
+            ]
         return ranked
 
     def _greedy_default(
@@ -896,17 +903,11 @@ def _still_open(key: str, snap: Snapshot) -> bool:
     return any(b.kind == wanted and b.ref_id == ref for b in snap.blockers)
 
 
-def _intent(a: Action) -> object:
-    match a:
-        case SetProduction(item=item):
-            return item
-        case MoveUnit():
-            return "move"
-    return a
-
-
-def _idle(a: Action) -> bool:
-    return isinstance(a, UnitCommand) and a.command in ("skip", "fortify")
+def _does_something(a: Action) -> bool:
+    """Not a move, skip or fortify: what a unit may be offered beside greedy's pick."""
+    if isinstance(a, UnitCommand):
+        return a.command not in ("skip", "fortify")
+    return not isinstance(a, MoveUnit)
 
 
 def _first(default, options: list) -> list:
