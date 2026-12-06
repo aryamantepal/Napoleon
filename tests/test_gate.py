@@ -1,12 +1,15 @@
 """The behaviour gate's rules, on hand-built locks and reports."""
 
+import json
 import subprocess
 from pathlib import Path
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from napoleon.gate import MAX_WIDTH, base_lock, check, policy_problems
+import napoleon.gate as gate
+from napoleon.gate import MAX_WIDTH, Waiver, base_lock, check, policy_problems, write_waiver
 from napoleon.sprt import SPRT, GameRow, SideInfo, SPRTReport, SPRTSettings, outcome, summarize
 
 BASE = {
@@ -222,6 +225,56 @@ def test_an_engine_change_with_a_new_probe_fails():
 
 def test_an_engine_change_needs_the_changed_files():
     assert not check(lock(), lock(engine=ENGINE_MOVED), []).ok
+
+
+ENGINE_AND_AGENT = ["src/napoleon/fake/game.py", "src/napoleon/agents/greedy.py"]
+
+
+def waived(base, head, reason="a new mechanic changes the game and its agents together"):
+    def prints(lk):
+        return {n: e["fingerprint"] for n, e in lk.items()}
+
+    w = Waiver(created_at="now", reason=reason, base=prints(base), head=prints(head))
+    return [(Path("sprt/waivers/w.json"), w)]
+
+
+def test_a_waiver_clears_the_engine_change_it_names():
+    head = lock(engine=ENGINE_MOVED, **AGENTS_MOVED)
+    v = check(lock(), head, [], ENGINE_AND_AGENT, waived(lock(), head))
+    assert v.ok and "WAIVED" in v.lines[0] and "a new mechanic" in v.lines[0]
+
+
+def test_a_waiver_stops_counting_once_a_fingerprint_moves():
+    head = lock(engine=ENGINE_MOVED, **AGENTS_MOVED)
+    later = lock(
+        engine=ENGINE_MOVED, **{**AGENTS_MOVED, "greedy": {**BASE["greedy"], "fingerprint": "g2"}}
+    )
+    assert not check(lock(), later, [], ENGINE_AND_AGENT, waived(lock(), head)).ok
+
+
+def test_a_waiver_does_not_clear_an_agent_change_on_an_unchanged_game():
+    head = lock(**AGENTS_MOVED)
+    files = ["src/napoleon/agents/greedy.py"]
+    assert not check(lock(), head, [], files, waived(lock(), head)).ok
+
+
+def test_write_waiver_records_both_locks_and_needs_an_engine_change(tmp_path, monkeypatch):
+    head = lock(engine=ENGINE_MOVED, **AGENTS_MOVED)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sprt").mkdir()
+    (tmp_path / "sprt/fingerprints.json").write_text(
+        json.dumps({"format": "napoleon-fingerprints", "probes": head})
+    )
+    monkeypatch.setattr(
+        gate, "fingerprints", lambda: {n: e["fingerprint"] for n, e in head.items()}
+    )
+    monkeypatch.setattr(gate, "base_lock", lambda ref: lock())
+    path = write_waiver("origin/main", "why")
+    w = Waiver.model_validate_json(path.read_text())
+    assert path.name == "engine-e1.json" and w.base["engine"] == "e0" and w.head["greedy"] == "g1"
+    monkeypatch.setattr(gate, "base_lock", lambda ref: head)
+    with pytest.raises(ValueError, match="engine did not change"):
+        write_waiver("origin/main", "why")
 
 
 fps = st.sampled_from(["a", "b", "c"])

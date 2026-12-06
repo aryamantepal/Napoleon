@@ -102,6 +102,14 @@ request's:
   `hexgrid.py`. An engine change comes alone, so every agent change is measured on one game.
   It then needs no SPRT, because the engine is gated by its formal checks
   (`tests/test_formal_engine.py`, see [invariants](invariants.md)) instead.
+- **Waivers.** A new game mechanic changes the game and the agents that use it together, so it
+  cannot come alone, and no SPRT can compare its agents on one game. The maintainer may then
+  waive the SPRT for that change instead of splitting it:
+  `napoleon gate --base-ref origin/<target> --waive "why"` writes
+  `sprt/waivers/engine-<fingerprint>.json` with every probe's fingerprint at the base and at
+  this code. Commit it. The gate accepts exactly that change, says in its summary that it was
+  waived and not measured, and stops accepting it once any fingerprint moves. A waiver covers
+  only an engine change: an agent change on an unchanged game still needs its SPRT.
 
 A report only counts if its fingerprints match the locks, so it tested this code. It must also
 replay: outcomes must follow from the scores, each LLR must follow from the counts, the decision
