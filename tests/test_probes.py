@@ -43,6 +43,8 @@ def test_the_lock_is_current():
         if lock.get(n, {}).get("fingerprint") != actual.get(n)
     }
     assert not stale, f"behaviour changed for {sorted(stale)}; see this test's docstring"
+    # The lock also says how long each probe's games are, when that is not the default.
+    assert {n: e.get("turns") for n, e in lock.items()} == {p.name: p.turns for p in PROBES}
 
 
 def test_every_probe_has_a_unique_name_and_a_known_agent():

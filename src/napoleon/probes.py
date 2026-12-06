@@ -74,9 +74,11 @@ ENGINE = "engine"
 # The engine probe, then one probe per agent in its default configuration, and one per
 # prompting condition on the agent it was built for. A new opt-in behaviour adds a probe here.
 # Greedy plays 90 turns: it builds builders and districts first, so its other buildings (and
-# their order) start after turn 60. At 90 turns, reversing the order of the science goal's
-# buildings, or swapping its last two, changes 3 of the 4 games, and every adjacent swap in
-# the culture goal changes at least 2. The engine probe keeps the default length.
+# their order) start after turn 60. At 90 turns, reversing the science goal's buildings or
+# swapping its last two (granary and monument) changes 3 of the 4 games. Swapping library and
+# market, or market and granary, changes nothing at any length: the campus and commercial hub
+# fix when the library and market come, and greedy never buys either. No probe plays the
+# culture goal (the CLI has no --goal). The engine probe keeps the default length.
 GREEDY_TURNS = 90
 PROBES: tuple[Probe, ...] = (
     Probe(ENGINE, ENGINE),
