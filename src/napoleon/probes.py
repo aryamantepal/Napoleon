@@ -2,10 +2,10 @@
 
 A probe is an agent plus `napoleon run` flags. Its fingerprint hashes every prompt the agent
 sends, every action it returns with its reasoning, the game's answer, and the final snapshot,
-over ``PROBE_GAMES``. LLM agents talk to ``ProbeClient``, a deterministic stand-in model, so
-a fingerprint needs no model server and changes exactly when the agent's prompts or its
-handling of replies change. For an LLM agent a different prompt is different behaviour, so
-that is the right notion of "changed".
+over ``PROBE_GAMES`` for ``PROBE_TURNS`` turns (a probe may set its own ``turns``). LLM agents
+talk to ``ProbeClient``, a deterministic stand-in model, so a fingerprint needs no model server
+and changes exactly when the agent's prompts or its handling of replies change. For an LLM
+agent a different prompt is different behaviour, so that is the right notion of "changed".
 
 ``sprt/fingerprints.json`` holds the fingerprint of every probe in ``PROBES`` at the current
 code. A test checks the file is current, and ``napoleon gate`` requires an SPRT
@@ -31,10 +31,10 @@ from napoleon.usage import Usage
 LOCK_PATH = Path("sprt/fingerprints.json")
 LOCK_FORMAT = "napoleon-fingerprints"
 
-# Games on every scenario, long enough to reach late-game code (buildings after pottery and
-# writing, rival expansion, barbarian waves) and everything an option switches on (turn logs,
-# stances, demonstrations, end-of-game reflection, scheduled refinements). Shorter games
-# missed real changes: a different building order only shows after turn 40.
+# Games on every scenario, long enough to reach late-game code (rival expansion, barbarian
+# waves) and everything an option switches on (turn logs, stances, demonstrations, end-of-game
+# reflection, scheduled refinements). Shorter games missed real changes. A probe whose
+# behaviour only shows later sets ``Probe.turns``.
 PROBE_GAMES: tuple[tuple[str, int], ...] = (
     ("default", 0),
     ("bad_opening", 0),
@@ -54,6 +54,12 @@ class Probe:
     name: str
     agent: str
     args: tuple[str, ...] = ()
+    # Turns per probe game when the default is too short to show a change in this agent.
+    turns: int | None = None
+
+    @property
+    def game_turns(self) -> int:
+        return self.turns if self.turns is not None else PROBE_TURNS
 
     @property
     def flags(self) -> frozenset[str]:
@@ -67,10 +73,15 @@ ENGINE = "engine"
 
 # The engine probe, then one probe per agent in its default configuration, and one per
 # prompting condition on the agent it was built for. A new opt-in behaviour adds a probe here.
+# Greedy plays 90 turns: it builds builders and districts first, so its other buildings (and
+# their order) start after turn 60. At 90 turns, reversing the order of the science goal's
+# buildings, or swapping its last two, changes 3 of the 4 games, and every adjacent swap in
+# the culture goal changes at least 2. The engine probe keeps the default length.
+GREEDY_TURNS = 90
 PROBES: tuple[Probe, ...] = (
     Probe(ENGINE, ENGINE),
     Probe("random", "random"),
-    Probe("greedy", "greedy"),
+    Probe("greedy", "greedy", turns=GREEDY_TURNS),
     Probe("rl-ppo", "rl", ("--checkpoint", "models/ppo.npz")),
     Probe("rl-q", "rl", ("--checkpoint", "models/q.npz")),
     Probe("direct", "direct"),
@@ -223,7 +234,7 @@ def fingerprint(probe: Probe, root: Path | None = None) -> str:
                 client = ProbeClient()
                 agent = build_probe_agent(probe, client, work)
                 out = work / "run.jsonl"
-                env = CivEnv(FakeCivGame(max_turns=PROBE_TURNS))
+                env = CivEnv(FakeCivGame(max_turns=probe.game_turns))
                 run_game(
                     env,
                     agent,
@@ -255,6 +266,7 @@ def lock_data(prints: dict[str, str]) -> dict[str, object]:
             name: {
                 "agent": BY_NAME[name].agent,
                 "args": list(BY_NAME[name].args),
+                **({"turns": BY_NAME[name].turns} if BY_NAME[name].turns is not None else {}),
                 "fingerprint": fp,
             }
             for name, fp in sorted(prints.items())
@@ -263,7 +275,8 @@ def lock_data(prints: dict[str, str]) -> dict[str, object]:
 
 
 def parse_lock(text: str) -> dict[str, dict[str, object]]:
-    """The ``probes`` table of a lock file: name -> {agent, args, fingerprint}."""
+    """The ``probes`` table of a lock file: name -> {agent, args, fingerprint}, and ``turns``
+    for a probe that plays more than the default."""
     data = json.loads(text)
     if not isinstance(data, dict) or data.get("format") != LOCK_FORMAT:
         raise ValueError("not a napoleon fingerprint lock")

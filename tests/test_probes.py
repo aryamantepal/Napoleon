@@ -17,6 +17,7 @@ from napoleon.agents.prompting import direct_messages, parse_reply
 from napoleon.probes import (
     ENGINE,
     LOCK_PATH,
+    PROBE_TURNS,
     PROBES,
     Probe,
     ProbeClient,
@@ -52,6 +53,11 @@ def test_every_probe_has_a_unique_name_and_a_known_agent():
     assert all(p.agent in AGENTS or p.name == p.agent == ENGINE for p in PROBES)
     with pytest.raises(ValueError):
         get_probe("no-such-probe")
+
+
+def test_only_greedy_plays_longer_games_and_the_engine_probe_does_not():
+    assert {p.name for p in PROBES if p.turns is not None} == {"greedy"}
+    assert get_probe(ENGINE).game_turns == PROBE_TURNS
 
 
 def test_probe_flags_name_the_options_switched_on():
@@ -111,6 +117,22 @@ def test_a_policy_change_changes_the_fingerprint(monkeypatch):
     assert fingerprint(probe, ROOT) != before
 
 
+def test_a_building_order_change_changes_greedy_fingerprint(monkeypatch):
+    """Greedy builds builders and districts first, so at the default 60 turns its building
+    order never shows. Its probe plays longer, so that a change to the order moves it."""
+    from napoleon.agents import greedy
+
+    probe = get_probe("greedy")
+    assert probe.game_turns > PROBE_TURNS
+    buildings = greedy.GOALS["science"]["buildings"]
+    before = fingerprint(probe, ROOT)
+    # The last two are the buildings no district claims, so their order is the build order.
+    swapped = (*buildings[:-2], buildings[-1], buildings[-2])
+    for order in (tuple(reversed(buildings)), swapped):
+        monkeypatch.setitem(greedy.GOALS["science"], "buildings", order)
+        assert fingerprint(probe, ROOT) != before
+
+
 def test_the_engine_probe_moves_with_the_game_and_not_with_agents(monkeypatch):
     import napoleon.agents.prompting as prompting
     import napoleon.fake.game as game
@@ -138,6 +160,8 @@ def test_lock_data_round_trips():
     table = parse_lock(json.dumps(lock_data(prints)))
     assert {n: e["fingerprint"] for n, e in table.items()} == prints
     assert all(table[p.name]["agent"] == p.agent for p in PROBES)
+    # The lock says how long each probe's games are when that is not the default.
+    assert all(table[p.name].get("turns") == p.turns for p in PROBES)
     with pytest.raises(ValueError):
         parse_lock('{"format": "something-else"}')
 

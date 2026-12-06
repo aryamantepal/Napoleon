@@ -23,7 +23,11 @@ run `napoleon fingerprint --write`.
 
 Probe games are evidence, not proof. A change that only shows in situations the four games
 never reach will not move a fingerprint. The games are 60 turns because 8- to 40-turn games
-missed a real change: a different building order first matters after turn 40.
+missed a real change. Greedy's probe plays 90 turns (`Probe.turns`, recorded in the lock),
+because it builds builders and districts first and its other buildings start after turn 60.
+At 90 turns a different order of its buildings changes the fingerprint; at 60 it did not.
+A probe gets its own length only when the default misses a change in that agent. Other probes
+keep 60, so a longer probe does not move the `engine` probe.
 
 ## Running a test
 

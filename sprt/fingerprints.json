@@ -70,7 +70,8 @@
     "greedy": {
       "agent": "greedy",
       "args": [],
-      "fingerprint": "07f6aa2f9521b1df"
+      "turns": 90,
+      "fingerprint": "0d71d33e17f776a8"
     },
     "random": {
       "agent": "random",
