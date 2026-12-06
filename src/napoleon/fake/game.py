@@ -26,6 +26,7 @@ from napoleon.schema import (
     EndTurn,
     Government,
     ImproveTile,
+    MakeTradeRoute,
     MoveUnit,
     Player,
     PolicySlot,
@@ -39,6 +40,7 @@ from napoleon.schema import (
     Snapshot,
     StepResult,
     Tile,
+    TradeStatus,
     Unit,
     UnitCommand,
     Yields,
@@ -58,7 +60,7 @@ TERRAIN_YIELDS: dict[str, Yields] = {
 IMPASSABLE = {"ocean", "mountains"}
 MOVE_COST = {"hills": 2}
 
-UNIT_MOVES = {"settler": 2, "warrior": 2, "builder": 2}
+UNIT_MOVES = {"settler": 2, "warrior": 2, "builder": 2, "trader": 2}
 
 # Builders, tile features, resources and improvements. A builder works the tile it stands
 # on, inside the player's borders, and is used up after BUILDER_CHARGES jobs.
@@ -128,6 +130,22 @@ IMPROVEMENTS: dict[
     ),
 }
 
+# Trade routes. The ``currency`` tech unlocks traders and the first route slot; every third
+# city (3rd, 6th, ...) adds a slot, standing in for markets and harbours. A trader that stands
+# in or next to one of the player's cities can run a route from that city to any other city
+# of the player's within TRADE_RANGE. For TRADE_ROUTE_TURNS turns the origin city gets
+# TRADE_FOOD food and TRADE_PRODUCTION production, and TRADE_GOLD gold plus one per
+# TRADE_GOLD_PER_DISTANCE tiles of distance. Then the trader is free: it stays where it is and
+# can start another route. Only domestic routes exist in the fake game.
+TRADE_TECH = "currency"
+TRADE_RANGE = 8
+TRADE_ROUTE_TURNS = 20
+TRADE_FOOD = 2.0
+TRADE_PRODUCTION = 1.0
+TRADE_GOLD = 3.0
+TRADE_GOLD_PER_DISTANCE = 3
+CITIES_PER_EXTRA_ROUTE = 3
+
 # Governments: name -> (slot types, civic that unlocks it). The player starts in chiefdom.
 GOVERNMENTS: dict[str, tuple[tuple[str, ...], str | None]] = {
     "chiefdom": (("economic", "military"), None),
@@ -153,6 +171,7 @@ PRODUCTION: dict[str, tuple[int, str | None]] = {
     "warrior": (30, None),
     "settler": (60, None),
     "builder": (30, None),
+    "trader": (40, TRADE_TECH),
     "monument": (40, None),
     "granary": (50, "pottery"),
     "library": (60, "writing"),
@@ -182,7 +201,7 @@ CIVICS: dict[str, tuple[int, tuple[str, ...]]] = {
 }
 
 # Combat. A unit attacks by moving onto an enemy unit's tile.
-UNIT_STRENGTH = {"settler": 0, "warrior": 20, "builder": 0}
+UNIT_STRENGTH = {"settler": 0, "warrior": 20, "builder": 0, "trader": 0}
 FORTIFY_BONUS = 6
 CITY_STRENGTH = 15
 MAX_HP = 100
@@ -219,6 +238,9 @@ class _Unit:
     skipped: bool = False
     hp: int = MAX_HP
     charges: int = 0
+    route_origin: int = 0  # trader on a route: origin and target city ids, turns left
+    route_target: int = 0
+    route_left: int = 0
 
 
 @dataclass
@@ -349,6 +371,7 @@ class FakeCivGame:
                 max_moves=UNIT_MOVES[u.type],
                 fortified=u.fortified,
                 charges=u.charges,
+                on_route=u.route_left > 0,
             )
             for u in sorted(self.units.values(), key=lambda u: u.id)
             if u.owner == self.PLAYER or u.coord in visible
@@ -376,6 +399,7 @@ class FakeCivGame:
             tech=self.tech.state(),
             civics=self.civics.state(),
             government=self._government_view(),
+            trade=TradeStatus(capacity=self._trade_capacity(), used=self._routes_used()),
             contacts=contacts,
             tiles=tiles,
             victory_progress={
@@ -402,6 +426,8 @@ class FakeCivGame:
             return self._improve(action)
         if isinstance(action, RemoveFeature):
             return self._chop(action)
+        if isinstance(action, MakeTradeRoute):
+            return self._make_route(action)
         if isinstance(action, SetPolicy):
             self.policies[action.slot] = action.policy
             self._yield_cache.clear()
@@ -623,6 +649,12 @@ class FakeCivGame:
         gold += 2 * ("tax_collection" in slotted)
         science *= 1.25 if "literacy" in slotted else 1
         culture += "diplomatic_service" in slotted
+        for u in self.units.values():
+            if u.route_left > 0 and u.route_origin == city.id and u.owner == self.PLAYER:
+                far = distance(city.coord, self.cities[u.route_target].coord)
+                food += TRADE_FOOD
+                prod += TRADE_PRODUCTION
+                gold += TRADE_GOLD + far // TRADE_GOLD_PER_DISTANCE
         return Yields(food=food, production=prod, gold=gold, science=science, culture=culture)
 
     def _prod_mult(self, item: str) -> float:
@@ -672,6 +704,53 @@ class FakeCivGame:
         if self.terrain[coord] in IMPASSABLE:
             return False
         return all(distance(coord, c.coord) >= MIN_CITY_DISTANCE for c in self.cities.values())
+
+    def _trade_capacity(self) -> int:
+        if TRADE_TECH not in self.tech.completed:
+            return 0
+        mine = sum(1 for c in self.cities.values() if c.owner == self.PLAYER)
+        return 1 + mine // CITIES_PER_EXTRA_ROUTE
+
+    def _routes_used(self) -> int:
+        return sum(1 for u in self.units.values() if u.owner == self.PLAYER and u.route_left > 0)
+
+    def _trade_origin(self, u: _Unit) -> _City | None:
+        """The player's city a free trader would start from: the one it stands in, else the
+        nearest one next to it."""
+        near = [
+            c
+            for c in self.cities.values()
+            if c.owner == self.PLAYER and distance(c.coord, u.coord) <= 1
+        ]
+        return min(near, key=lambda c: (distance(c.coord, u.coord), c.id), default=None)
+
+    def _trade_targets(self, u: _Unit) -> list[_City]:
+        origin = self._trade_origin(u)
+        if origin is None:
+            return []
+        return sorted(
+            (
+                c
+                for c in self.cities.values()
+                if c.owner == self.PLAYER
+                and c.id != origin.id
+                and distance(c.coord, origin.coord) <= TRADE_RANGE
+            ),
+            key=lambda c: c.id,
+        )
+
+    def _make_route(self, action: MakeTradeRoute) -> StepResult:
+        u = self.units[action.unit_id]
+        origin = self._trade_origin(u)
+        assert origin is not None
+        target = self.cities[action.target_city_id]
+        u.route_origin, u.route_target, u.route_left = origin.id, target.id, TRADE_ROUTE_TURNS
+        u.moves_left = 0
+        u.fortified = False
+        return StepResult(
+            ok=True,
+            events=(f"trader {u.id} started a trade route from {origin.name} to {target.name}",),
+        )
 
     def _buildable(self, city: _City) -> list[str]:
         out = []
@@ -768,6 +847,11 @@ class FakeCivGame:
                 if attack or n not in occupied:
                     acts.append(MoveUnit(unit_id=u.id, to=n))
             acts.append(UnitCommand(unit_id=u.id, command="skip"))
+            if u.type == "trader" and self._routes_used() < self._trade_capacity():
+                acts += [
+                    MakeTradeRoute(unit_id=u.id, target_city_id=c.id)
+                    for c in self._trade_targets(u)
+                ]
             if u.type == "warrior" and not u.fortified:
                 acts.append(UnitCommand(unit_id=u.id, command="fortify"))
             if u.type == "settler" and self._can_found(u.coord):
@@ -1074,9 +1158,13 @@ class FakeCivGame:
         events += self._barbarian_phase()
         events += self._rival_phase()
         for u in self.units.values():
+            if u.route_left > 0:
+                u.route_left -= 1
+                if u.route_left == 0 and u.owner == self.PLAYER:
+                    events.append(f"trader {u.id}'s trade route ended; it is free again")
             if u.fortified or u.moves_left == UNIT_MOVES[u.type]:
                 u.hp = min(MAX_HP, u.hp + HEAL_PER_TURN)
-            u.moves_left = UNIT_MOVES[u.type]
+            u.moves_left = 0 if u.route_left > 0 else UNIT_MOVES[u.type]
             u.skipped = False
         for city in self.cities.values():
             city.hp = min(MAX_HP, city.hp + HEAL_PER_TURN)

@@ -152,6 +152,13 @@ UI.QuerySaveGameList(SaveLocations.LOCAL_STORAGE, SaveTypes.SINGLE_PLAYER,
 """
 
 
+# Run in the AdvisorPopup Lua state: presses OK if an advisor is showing.
+ADVISOR_OK_LUA = (
+    "if not ContextPtr:IsHidden() and not Controls.AdvisorBase:IsHidden() then "
+    'OnInputActionTriggered(Input.GetActionId("TutorialContinue")) print("DISMISSED") end '
+)
+
+
 class LiveSource:
     """civ6-mcp's ``GameState`` plus the two reads ``Civ6Source`` adds."""
 
@@ -162,11 +169,13 @@ class LiveSource:
         *,
         load_timeout: float = 120.0,
         poll_every: float = 2.0,
+        end_turn_timeout: float = 240.0,
     ) -> None:
         self._gs = game_state
         self._lq = lua
         self.load_timeout = load_timeout
         self.poll_every = poll_every
+        self.end_turn_timeout = end_turn_timeout
 
     async def load_game_save(self, save_name: str) -> str:
         """Load a save and return once the reloaded game answers reads.
@@ -229,13 +238,33 @@ class LiveSource:
         diplomacy is answered first (``_settle_diplomacy``), since agents can't.
         """
         await self._settle_diplomacy()
+        await self.dismiss_advisor()
         blockers = await self.end_turn_blockers()
         if any(kind == "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" for kind, _ in blockers):
             assignments = pick_policies(await self._gs.get_policies())
             if assignments:
                 await self._gs.set_policies(assignments)
-        result: str = await self._gs.end_turn()
+        try:
+            result: str = await asyncio.wait_for(self._gs.end_turn(), self.end_turn_timeout)
+        except TimeoutError:
+            # Most often an advisor popup that appeared mid-turn and holds the AI turns.
+            await self.dismiss_advisor()
+            return f"Error: end turn did not finish in {self.end_turn_timeout:.0f}s"
         return result
+
+    async def dismiss_advisor(self) -> bool:
+        """Press OK on a tutorial advisor popup, which holds every AI turn until answered.
+
+        The popup runs in its own Lua state; its global ``OnInputActionTriggered`` takes
+        the same "TutorialContinue" action the OK hotkey sends.
+        """
+        conn = self._gs.conn
+        states = getattr(conn, "lua_states", None) or {}
+        idx = next((i for i, name in states.items() if name == "AdvisorPopup"), None)
+        if idx is None:
+            return False
+        lines = await conn.execute_in_state(idx, ADVISOR_OK_LUA + f'print("{self._lq.SENTINEL}")')
+        return "DISMISSED" in lines
 
     async def _settle_diplomacy(self, rounds: int = 6) -> None:
         """Answer what civ6-mcp's end_turn refuses to pass: open dialogs and offered deals.

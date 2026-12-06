@@ -180,4 +180,20 @@ The numbered notes below say what each check does, for fixing a failure by hand.
    clears the consider blocker. `LiveSource.end_turn` still auto-fills empty slots as a
    fallback when a slot blocker stands that no policy action could clear.
 
+9. **Trade routes (unverified live).** Napoleon wires civ6-mcp's own `get_trade_routes`,
+   `get_trade_destinations` and `make_trade_route` (UnitManager.RequestOperation with
+   `UnitOperationTypes.MAKE_TRADE_ROUTE` and the destination plot); no Lua of ours is
+   involved. None of it has run against the game, and civ6-mcp targets Gathering Storm, so
+   check on the base game that: `get_trade_routes` returns (it reads
+   `Player:GetTrade():GetOutgoingRouteCapacity()` and each city's `GetOutgoingRoutes()`;
+   if it raises, `Civ6Backend` drops the trade read and the snapshot shows capacity 0, so
+   a capacity that never rises above 0 is the sign); `capacity` matches the slots the
+   game shows once Foreign Trade is in; an idle trader standing in a city gets
+   destinations from `get_trade_destinations` and `make_trade_route` to a domestic city
+   gives `OK:TRADE_ROUTE_STARTED`; the next snapshot has `trade.used` up by one and that
+   trader `on_route`; and a finished route frees the trader (`IDLE_TRADER`). A trader must
+   stand in a city to start a route; until it does, only moves are offered. Foreign and
+   city-state destinations are offered too, under a negative city id taken from the plot.
+   The agents decide nothing about which: greedy picks the farthest domestic city.
+
 Write what you find back into this file.

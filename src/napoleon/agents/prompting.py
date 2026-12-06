@@ -34,6 +34,12 @@ Rules of the game:
   that a policy fits blocks the turn. set_government switches government when a new one is
   unlocked; naming your current government keeps it and clears the "consider a new
   government" blocker.
+- Once currency is researched a city can build a trader. A trader standing in (or next to)
+  one of your cities can make_trade_route to another of your cities within range; the
+  route pays the starting city gold, food and production every turn for about twenty
+  turns, then the trader is free to start another. The number of routes you can run at
+  once is the trade capacity; routes running is trade used. A trader on a route is
+  busy, and a trade slot nobody uses earns nothing.
 - Blockers must be resolved before end_turn is allowed: give idle units orders (fortify or
   skip), pick production for idle cities, pick research and civics when asked, and fill empty
   policy slots (policy_needed).
@@ -43,7 +49,7 @@ Rules of the game:
   blockers are clear, do any clearly useful action, then end the turn. Switching production
   or research back and forth, or moving units around without a purpose, wastes steps.
 
-There are exactly ten actions, with exactly these fields:
+There are exactly eleven actions, with exactly these fields:
 {"type":"move_unit","unit_id":<int>,"to":{"q":<int>,"r":<int>}}
 {"type":"unit_command","unit_id":<int>,"command":"fortify" | "skip" | "found_city"}
 {"type":"set_production","city_id":<int>,"item":"<item name>"}
@@ -51,6 +57,7 @@ There are exactly ten actions, with exactly these fields:
 {"type":"remove_feature","unit_id":<int>}
 {"type":"set_policy","slot":<int>,"policy":"<policy name>"}
 {"type":"set_government","government":"<government name>"}
+{"type":"make_trade_route","unit_id":<int>,"target_city_id":<int>}
 {"type":"set_research","tech":"<tech name>"}
 {"type":"set_civic","civic":"<civic name>"}
 {"type":"end_turn"}
@@ -65,6 +72,9 @@ Strategy:
 - Builders are among the most valuable units: they raise tile yields with improvements, chop
   woods, rainforest and marsh for production (best when a city is building a settler or
   another big item), and unlock eurekas where the game has them. Keep one or two per city.
+- Keep every trade route slot in use: build traders until trade used reaches trade
+  capacity, send each idle trader on a route at once, and start the next route as soon as
+  one ends. Unused trade routes are money thrown away.
 - Fill every policy slot. Early on prefer policies that speed settlers and builders; later
   prefer science and economy. Take a better government when one is offered.
 """
@@ -136,6 +146,7 @@ def render_snapshot(
             f"moves {u.moves_left}/{u.max_moves}"
             + (", fortified" if u.fortified else "")
             + (f", charges {u.charges}" if u.type == "builder" else "")
+            + (", on a trade route" if u.on_route else "")
         )
     if other:
         lines.append("Other units in sight:")
@@ -158,6 +169,8 @@ def render_snapshot(
             f"{', '.join(gov.unlocked) or 'none'}; other governments: "
             f"{', '.join(gov.available) or 'none'}"
         )
+    if snap.trade.capacity:
+        lines.append(f"Trade routes: {snap.trade.used} used of {snap.trade.capacity}")
     for ct in snap.contacts:
         lines.append(
             f"Contact: player {ct.player_id} ({ct.civ}), {'at war' if ct.at_war else 'at peace'}"

@@ -3,18 +3,23 @@
 It picks a victory goal (science by default) and leans research, civics and buildings
 toward it. The rest is the same in every game: settle about six cities early, keep one or
 two builders per city improving the best open tiles (and chopping features when a city is
-building something big), fill every policy slot, and keep a few warriors for barbarians.
+building something big), fill every policy slot, keep a few warriors for barbarians, and keep
+every trade route slot filled: build traders until the routes are full and send each idle
+trader to the farthest of its own cities.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from napoleon.agents.base import Decision
-from napoleon.hexgrid import distance
+from napoleon.hexgrid import distance, neighbors
 from napoleon.schema import (
     Action,
     Coord,
     EndTurn,
     ImproveTile,
+    MakeTradeRoute,
     MoveUnit,
     RemoveFeature,
     SetCivic,
@@ -23,13 +28,13 @@ from napoleon.schema import (
     SetProduction,
     SetResearch,
     Snapshot,
+    StepResult,
     Tile,
     Unit,
     UnitCommand,
 )
-from napoleon.sites import GOOD_SITE, site_value, terrain_map
+from napoleon.sites import GOOD_SITE, can_settle, land_steps, site_value, terrain_map
 
-BAD_SITES = {"ocean", "mountains"}
 REACH = 4  # how far a settler on poor land will walk to a good site
 PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
 SPACING = 4  # Civ VI refuses a city within 3 tiles of another, so sites keep 4 apart
@@ -95,6 +100,20 @@ IMPROVEMENT_VALUE = {
 }
 
 
+CIVILIAN_TYPES = {"settler", "builder", "trader", "missionary", "apostle", "inquisitor"}
+UNKNOWN_OWNER = -1  # civ6: a foreign civ's unit seen without its owner (at peace unless at war)
+
+
+def hostile(unit: Unit, me: int) -> bool:
+    """A unit to fear: foreign, armed, and a barbarian or a known enemy owner.
+
+    Civ6 snapshots give other civs' units owner -1; greedy never declares war, so those
+    (scouts, galleys, missionaries) are neighbours, not threats. Fake-game foreign units
+    all have real owners and stay hostile.
+    """
+    return unit.owner not in (me, UNKNOWN_OWNER) and unit.type not in CIVILIAN_TYPES
+
+
 class GreedyAgent:
     name = "greedy"
 
@@ -106,16 +125,55 @@ class GreedyAgent:
         self._seen: dict[int, int] = {}  # settler id -> first turn seen
         self._idle: dict[Coord, int] = {}  # tile -> turn a builder found nothing to do there
         self._tried: set[tuple[int, Coord]] = set()  # (settler, tile) where found_city was sent
+        self._sent: set[tuple] = set()  # (turn, unit, from, to) of moves already sent
+        self._held: set[tuple[int, int]] = set()  # (turn, unit) told to wait after a stuck move
+        self._turn = 0
+        self._refused: set[Coord] = set()  # tiles where found_city was refused as too close
 
     def reset(self, seed: int) -> None:
         self._seen = {}
         self._idle = {}
         self._tried = set()
+        self._sent = set()
+        self._held = set()
+        self._turn = 0
+        self._refused = set()
 
     def act(self, snap: Snapshot) -> Decision:
+        if snap.turn < self._turn:  # a new game without reset()
+            self._sent, self._held, self._refused = set(), set(), set()
+        self._turn = snap.turn
+        decision = self._choose(snap)
+        a = decision.action
+        if isinstance(a, MoveUnit):
+            unit = next((u for u in snap.units if u.id == a.unit_id), None)
+            key = (snap.turn, a.unit_id, unit.coord if unit else None, a.to)
+            skip = UnitCommand(unit_id=a.unit_id, command="skip")
+            held = (snap.turn, a.unit_id)
+            if key in self._sent and held not in self._held and skip in snap.legal_actions:
+                # The same move from the same tile this turn: it went nowhere last time.
+                self._held.add(held)
+                return Decision(skip, f"unit {a.unit_id} could not get through; waits a turn")
+            self._sent.add(key)
+        return decision
+
+    def observe_result(self, decision: Decision, result: StepResult, nxt: Snapshot) -> None:
+        """Remember where a city was refused for being too close to one we can't see."""
+        a = decision.action
+        if (
+            isinstance(a, UnitCommand)
+            and a.command == "found_city"
+            and not result.ok
+            and "Too close" in (result.error or "")
+        ):
+            unit = next((u for u in nxt.units if u.id == a.unit_id), None)
+            if unit is not None:
+                self._refused.add(unit.coord)
+
+    def _choose(self, snap: Snapshot) -> Decision:
         legal = set(snap.legal_actions)
         mine = [u for u in snap.units if u.owner == snap.player.id]
-        enemies = {u.coord for u in snap.units if u.owner != snap.player.id}
+        enemies = {u.coord for u in snap.units if hostile(u, snap.player.id)}
 
         threats = [e for e in enemies if any(distance(e, c.coord) <= 4 for c in snap.cities)]
         for u in mine:
@@ -152,6 +210,11 @@ class GreedyAgent:
                     continue
                 site = self._site(snap, u.coord)
                 if site is not None:
+                    step = self._first_step(snap, u.coord, site, enemies)
+                    if step is not None:
+                        hop = next((a for a in moves if a.to == step), None)
+                        if hop is not None:
+                            return Decision(hop, f"settler {u.id} heads for a city site at {site}")
                     best = min(moves, key=lambda a: (distance(a.to, site), a.to.q, a.to.r))
                     if distance(best.to, site) < distance(u.coord, site):
                         return Decision(best, f"settler {u.id} heads for a city site at {site}")
@@ -162,6 +225,10 @@ class GreedyAgent:
         # Pending government and policy choices come before builders: they change what is worth
         # building and cost nothing.
         decision = self._government(snap, legal) or self._policies(snap, legal)
+        if decision:
+            return decision
+
+        decision = self._traders(snap, mine)
         if decision:
             return decision
 
@@ -220,11 +287,32 @@ class GreedyAgent:
     def _good_site(self, snap: Snapshot, start: Coord) -> Coord | None:
         terrain = terrain_map(snap)
         sites = [c for c in self._sites(snap) if site_value(terrain, c) >= GOOD_SITE]
-        return min(sites, key=lambda c: (distance(start, c), c.q, c.r)) if sites else None
+        return self._nearest(snap, start, sites)
 
     def _any_site(self, snap: Snapshot, start: Coord) -> Coord | None:
-        sites = self._sites(snap)
-        return min(sites, key=lambda c: (distance(start, c), c.q, c.r)) if sites else None
+        return self._nearest(snap, start, self._sites(snap))
+
+    @staticmethod
+    def _nearest(snap: Snapshot, start: Coord, sites: list[Coord]) -> Coord | None:
+        """The site fewest steps away over known land; straight-line nearest if none is."""
+        if not sites:
+            return None
+        walk = land_steps(snap, start)
+        reachable = [c for c in sites if c in walk]
+        if reachable:
+            return min(reachable, key=lambda c: (walk[c], c.q, c.r))
+        return min(sites, key=lambda c: (distance(start, c), c.q, c.r))
+
+    @staticmethod
+    def _first_step(
+        snap: Snapshot, start: Coord, goal: Coord, avoid: Collection[Coord]
+    ) -> Coord | None:
+        """The neighbour of ``start`` on a shortest land path to ``goal``, if there is one."""
+        back = land_steps(snap, goal, avoid=avoid)
+        if start not in back:
+            return None
+        nexts = [n for n in neighbors(start) if n in back and back[n] < back[start]]
+        return min(nexts, key=lambda n: (back[n], n.q, n.r)) if nexts else None
 
     def _sites(self, snap: Snapshot) -> list[Coord]:
         """Known tiles where a city could go, clear of everyone's land."""
@@ -232,9 +320,10 @@ class GreedyAgent:
         sites = [
             t.coord
             for t in snap.tiles
-            if t.terrain not in BAD_SITES
+            if can_settle(t.terrain)
             and t.owner is None
             and all(distance(t.coord, c.coord) >= SPACING for c in snap.cities)
+            and all(distance(t.coord, r) > 2 for r in self._refused)
             and all(distance(t.coord, f) >= 4 for f in foreign)
         ]
         return sites
@@ -270,9 +359,11 @@ class GreedyAgent:
             if distance(step.to, home) < distance(u.coord, home):
                 return Decision(step, f"builder {u.id} retreats from an enemy")
         target = self._job(snap, u.coord, claimed)
-        if target is not None and moves:
+        # Don't walk back into reach of the enemy it just fled, or it shuttles every turn.
+        safe = [a for a in moves if all(distance(a.to, e) > 2 for e in enemies)]
+        if target is not None and safe:
             claimed.add(target)
-            step = min(moves, key=lambda a: (distance(a.to, target), a.to.q, a.to.r))
+            step = min(safe, key=lambda a: (distance(a.to, target), a.to.q, a.to.r))
             if distance(step.to, target) < distance(u.coord, target):
                 return Decision(step, f"builder {u.id} heads for a job at {target}")
         return None  # nothing to build: the unit gets a skip like any idle unit
@@ -288,7 +379,7 @@ class GreedyAgent:
     def _job_value(self, snap: Snapshot, tile: Tile) -> float:
         """How worth a builder's visit an owned, unimproved tile is, from what the snapshot
         shows. It is a guess: the legal actions say what the rules allow on arrival."""
-        if tile.owner != snap.player.id or tile.improvement or tile.terrain in BAD_SITES:
+        if tile.owner != snap.player.id or tile.improvement or not can_settle(tile.terrain):
             return 0.0
         if any(c.coord == tile.coord for c in snap.cities):
             return 0.0
@@ -316,6 +407,50 @@ class GreedyAgent:
             if best is None or (score, -t.coord.q, -t.coord.r) > (best[0], -best[1].q, -best[1].r):
                 best = (score, t.coord)
         return best[1] if best else None
+
+    # Trade routes --------------------------------------------------------------------
+
+    def _traders(self, snap: Snapshot, mine: list) -> Decision | None:
+        """Start a route with every idle trader; walk one that is not at a city to the nearest."""
+        if snap.trade.used >= snap.trade.capacity:
+            return None
+        idle = sorted(
+            (u for u in mine if u.type == "trader" and not u.on_route), key=lambda u: u.id
+        )
+        for u in idle:
+            coords = {c.id: c.coord for c in snap.cities}
+            # Own cities only: foreign and city-state targets carry ids greedy can't place.
+            routes = [
+                a
+                for a in snap.legal_actions
+                if isinstance(a, MakeTradeRoute)
+                and a.unit_id == u.id
+                and a.target_city_id in coords
+            ]
+            if routes:
+
+                def reach(
+                    a: MakeTradeRoute, u: Unit = u, coords: dict[int, Coord] = coords
+                ) -> tuple[int, int]:
+                    return distance(u.coord, coords[a.target_city_id]), a.target_city_id
+
+                best = max(routes, key=reach)
+                return Decision(best, f"trader {u.id} opens a route to city {best.target_city_id}")
+            moves = [a for a in snap.legal_actions if isinstance(a, MoveUnit) and a.unit_id == u.id]
+            if moves and snap.cities:
+                home = min((c.coord for c in snap.cities), key=lambda c: distance(c, u.coord))
+                step = min(moves, key=lambda a: (distance(a.to, home), a.to.q, a.to.r))
+                if distance(step.to, home) < distance(u.coord, home):
+                    return Decision(step, f"trader {u.id} walks to a city to start a route")
+        return None
+
+    def _wants_trader(self, snap: Snapshot, city_id: int) -> bool:
+        """Routes are not full yet: fewer traders (built or in the works) than route slots."""
+        if len(snap.cities) < 2:
+            return False
+        traders = sum(1 for u in snap.units if u.owner == snap.player.id and u.type == "trader")
+        building = sum(1 for c in snap.cities if c.production == "trader" and c.id != city_id)
+        return traders + building < snap.trade.capacity
 
     # Government and policies ---------------------------------------------------------
 
@@ -388,6 +523,8 @@ class GreedyAgent:
             wanted.append("warrior")
         if self._expanding(snap) and city.population >= 2:
             wanted.append("settler")
+        if self._wants_trader(snap, city_id):
+            wanted.append("trader")
         if builders < min(BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1):
             wanted.append("builder")
         wanted += [*GOALS[self.goal]["buildings"], "builder", "warrior"]

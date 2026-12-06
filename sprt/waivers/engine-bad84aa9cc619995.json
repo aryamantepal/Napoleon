@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "created_at": "2026-12-06T20:30:31+00:00",
+  "reason": "Trade routes arrive as one mechanic: schema 0.5's make_trade_route, Snapshot.trade and Unit.on_route, the fake game's traders, slots and route yields, and greedy's and the prompts' use of them. Split apart, the agent half has no game that supports its actions and the game half has no agent that plays them, so no SPRT can compare the agents on one game.",
+  "base": {
+    "continual": "f1afe9e8075470ed",
+    "direct": "292d5d509b337731",
+    "direct+no_cot": "27946d558804cc05",
+    "direct+shots": "6137785ab0d3f27e",
+    "direct+stance": "a4d592ade1323c62",
+    "direct+turn_log": "5e0fec6b9622aab4",
+    "engine": "c6a242b8ff33ab28",
+    "greedy": "5288e9f1b62305c4",
+    "random": "9e6e52531e027f5a",
+    "react": "116f6ef4d638cfc7",
+    "reflexion": "4d227cf50080214e",
+    "rl-ppo": "b1c1b9f190267f00",
+    "rl-q": "61490430c0960934",
+    "voyager": "3f084a83c81d29a0",
+    "voyager+turn_log": "19a58f7d03cca9e8"
+  },
+  "head": {
+    "continual": "537c2126770f5d2b",
+    "direct": "c4eeda653cbde54f",
+    "direct+no_cot": "a8669cc2da8e3549",
+    "direct+shots": "ce64b0e0a64173bc",
+    "direct+stance": "136710f3b0f158dd",
+    "direct+turn_log": "7349a7245bf1bac0",
+    "engine": "bad84aa9cc619995",
+    "greedy": "4e8312445743eae9",
+    "random": "1900d5502d8d082b",
+    "react": "d32dc29d43675a3f",
+    "reflexion": "00a9b3fb24a21b4e",
+    "rl-ppo": "1c47e8d3966ae9b2",
+    "rl-q": "81d4e07dfb31fc8e",
+    "voyager": "73d36aca2acb5822",
+    "voyager+turn_log": "757ea498e7852519"
+  }
+}
