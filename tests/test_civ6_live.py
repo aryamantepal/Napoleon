@@ -181,6 +181,8 @@ def test_base_game_lua_does_not_guard_a_call_chained_onto_a_guarded_result():
         "-- p:GetFavor() UnitManager.CanStartOperation(u)",
         "--[[ p:GetFavor() ]] x = 1",
         "local GetFavor = 1",
+        "function P.GetFavor(self) return 1 end",
+        "function P:GetFavor() return 1 end",
     ],
 )
 def test_base_game_lua_leaves_near_misses_alone(code):
@@ -201,7 +203,15 @@ def test_base_game_lua_keeps_call_arguments_that_hold_strings():
 
 def test_base_game_lua_guards_calls_with_blanks_before_the_parens():
     out = base_game_lua("local f = p:GetFavor ( )")
-    assert out.endswith('local f = __napCall(p, "GetFavor", 0)')
+    assert out.endswith('local f = __napCall(p, "GetFavor", 0 )')
+
+
+def test_base_game_lua_keeps_a_newline_inside_empty_parens():
+    code = "local f = p:GetFavor(\n)\nprint(f)"
+    out = base_game_lua(code)
+    assert out.splitlines()[0].endswith('local f = __napCall(p, "GetFavor", 0')
+    assert out.splitlines()[1] == ")"
+    assert out.count("\n") == code.count("\n")
 
 
 def test_base_game_lua_does_not_glue_a_guarded_call_to_a_keyword():
@@ -233,7 +243,7 @@ def test_base_game_lua_over_civ6_mcps_own_builders():
         assert not _GUARDED_CALL.search(_mask_lua(out)), name  # no unguarded call is left
         for m in _GUARDED_CALL.finditer(code):  # text in a string or comment is untouched
             if not _GUARDED_CALL.match(_mask_lua(code), m.start()):
-                assert code[m.start() - 20 : m.end()] in out, name
+                assert code[max(0, m.start() - 20) : m.end()] in out, name
     units = base_game_lua(scripts["build_units_query"])
     assert units.splitlines()[0].startswith("local function __napCall")
     ranged = [line for line in units.splitlines() if "RANGE_ATTACK, nil, lp)" in line]

@@ -44,10 +44,11 @@ BASE_GAME_PRELUDE = (
 )
 # Methods that are nil in some Lua states, and what a guarded call returns when the
 # method is missing. Some are expansion-only (Player:GetFavor, City:GetCulturalIdentity).
-# Some are missing from the GameCore state that execute_read uses on any ruleset:
-# UnitManager.CanStartOperation is nil there, so the units query failed on every turn
-# with a ranged unit in range. An operation the engine cannot confirm counts as not
-# startable. Method calls (``o:M(...)``) and dot calls (``o.M(...)``) are both guarded.
+# Some are missing from the GameCore state that execute_read uses: there
+# UnitManager.CanStartOperation is nil, so civ6-mcp's post-turn units query failed on
+# every turn a ranged unit had an enemy in range beyond distance 1. An operation the
+# engine cannot confirm counts as not startable. Method calls (``o:M(...)``) and dot
+# calls (``o.M(...)``) are both guarded.
 EXPANSION_METHODS = {
     "GetFavor": "0",
     "GetCulturalIdentity": "nil",
@@ -63,7 +64,7 @@ CALL_PRELUDE = (
     "local f = o and o[m] if f then return f(...) end return d end "
 )
 _GUARDED_CALL = re.compile(r"([:.])(" + "|".join(EXPANSION_METHODS) + r")[ \t]*\(")
-_NO_ARGS = re.compile(r"[ \t]*\)")
+_NO_ARGS = re.compile(r"\s*\)")
 _LONG_OPEN = re.compile(r"\[(=*)\[")
 _LUA_KEYWORDS = frozenset(
     re.findall(
@@ -168,20 +169,28 @@ def _guard_calls(code: str) -> str:
     while True:
         masked = _mask_lua(code)
         m = _GUARDED_CALL.search(masked, searched)
-        while m and (start := _receiver_start(masked, m.start())) < 0:
+        while m and ((start := _receiver_start(masked, m.start())) < 0 or _defines(masked, start)):
             m = _GUARDED_CALL.search(masked, m.end())
         if not m:
             return code
         sep, method = m[1], m[2]
-        no_args = _NO_ARGS.match(code, m.end())  # read from the code, the mask blanks strings
         helper = "__napCall" if sep == ":" else "__napDot"
         head = f'{helper}({code[start : m.start()]}, "{method}", {EXPANSION_METHODS[method]}'
-        head += ")" if no_args else ", "
+        # Read from the code: the mask blanks strings. The ``)`` and any newline before it
+        # stay where they are.
+        if not _NO_ARGS.match(code, m.end()):
+            head += ", "
         if start and (code[start - 1].isalnum() or code[start - 1] == "_"):
             head = " " + head  # ``return(p):GetFavor()``
-        end = no_args.end() if no_args else m.end()
-        code = code[:start] + head + code[end:]
+        code = code[:start] + head + code[m.end() :]
         searched = start
+
+
+def _defines(s: str, start: int) -> bool:
+    """Whether the name at ``s[start]`` follows ``function``: a definition, not a call."""
+    head = s[:start].rstrip()
+    before = head[-9:-8]
+    return head.endswith("function") and not (before.isalnum() or before == "_")
 
 
 def base_game_lua(code: str) -> str:

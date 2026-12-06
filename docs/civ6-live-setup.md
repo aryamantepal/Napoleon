@@ -47,8 +47,8 @@ civ6-mcp falls back to clicking through the menus with OCR, which needs its
   `Game.GetEras`). `BaseGameConnection` rewrites each script so a missing method returns a
   default instead of failing the read: favor 0, no loyalty, era score 0, and an operation
   that cannot be confirmed counts as not startable. Both `obj:Method(...)` and
-  `obj.Method(...)` calls are guarded, whatever the receiver (`Players[me]`, `a.b`,
-  `p:GetDiplomacy()`), and a method that exists runs unchanged. Reads run in GameCore and
+  `obj.Method(...)` calls are guarded, with the receivers civ6-mcp uses (`Players[me]`,
+  `a.b`, `p:GetDiplomacy()`), and a method that exists runs unchanged. Reads run in GameCore and
   writes in InGame, and GameCore lacks some methods InGame has. If a read fails
   with `function expected instead of nil`, find the method on the failing line (the
   script's line numbers are kept) and add it to `EXPANSION_METHODS` in
