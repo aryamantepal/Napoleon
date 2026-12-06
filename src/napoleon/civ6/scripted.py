@@ -39,6 +39,8 @@ GOVERNMENTS = {
 }
 GOVERNMENT_TURN = 6
 BUILDER_CHARGES = 3
+PURCHASE_FACTOR = 2  # gold price of an item, per point of production cost
+START_GOLD = 10.0
 TRADE_CAPACITY = 1  # route slots the scripted player has
 TRADE_TURNS = 10  # turns a route runs before its trader is free again
 
@@ -116,6 +118,7 @@ class ScriptedSource:
         self.slots: list[str | None] = [None, None]
         self.considered = False
         self.trade_capacity = TRADE_CAPACITY
+        self.gold = START_GOLD
         self.routes: dict[int, tuple[int, int, int]] = {}  # trader index -> (x, y, turns left)
         self._next_unit = 3
         return f"Loaded {save_name}"
@@ -128,7 +131,7 @@ class ScriptedSource:
             player_id=PLAYER,
             civ_name="France",
             leader_name="Catherine",
-            gold=10.0,
+            gold=self.gold,
             gold_per_turn=2.0,
             science_yield=1.5,
             culture_yield=1.0,
@@ -227,7 +230,16 @@ class ScriptedSource:
         return out
 
     async def list_city_production(self, city_id: int) -> list[NS]:
-        return [NS(category=c, item_name=n, cost=k, turns=5) for c, n, k in PRODUCTION]
+        return [
+            NS(
+                category=c,
+                item_name=n,
+                cost=k,
+                turns=5,
+                gold_cost=PURCHASE_FACTOR * k if c in ("UNIT", "BUILDING") else -1,
+            )
+            for c, n, k in PRODUCTION
+        ]
 
     async def check_game_over(self) -> None:
         return None
@@ -390,6 +402,24 @@ class ScriptedSource:
         self.calls.append(("set_city_production", city_id, item_type, item_name))
         self.cities[city_id].currently_building = item_name
         return f"PRODUCING|{item_name}"
+
+    async def purchase_item(
+        self, city_id: int, item_type: str, item_name: str, yield_type: str = "YIELD_GOLD"
+    ) -> str:
+        self.calls.append(("purchase_item", city_id, item_type, item_name, yield_type))
+        price = {n: PURCHASE_FACTOR * k for c, n, k in PRODUCTION if c in ("UNIT", "BUILDING")}
+        city = self.cities.get(city_id)
+        if city is None or item_name not in price:
+            return f"Error: ERR:ITEM_NOT_FOUND|{item_name}"
+        if self.gold < price[item_name]:
+            return f"Error: ERR:CANNOT_PURCHASE|need {price[item_name]} gold, have {self.gold}"
+        self.gold -= price[item_name]
+        if item_type == "BUILDING":
+            city.buildings.append(item_name)
+        else:
+            unit = self.give_builder(city.x, city.y)
+            unit.unit_type, unit.name = item_name, item_name.removeprefix("UNIT_").title()
+        return f"OK:PURCHASED|{item_name}|cost={price[item_name]}"
 
     async def make_trade_route(self, unit_index: int, target_x: int, target_y: int) -> str:
         self.calls.append(("make_trade_route", unit_index, target_x, target_y))

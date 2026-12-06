@@ -151,6 +151,7 @@ function describe(a) {
     case "set_policy": return `slot ${a.slot} gets ${a.policy}`;
     case "set_government": return `government ${a.government}`;
     case "make_trade_route": return `trader ${a.unit_id} routes to city ${a.target_city_id}`;
+    case "purchase": return `city ${a.city_id} buys ${a.item}`;
     case "set_research": return `research ${a.tech}`;
     case "set_civic": return `civic ${a.civic}`;
     case "end_turn": return "end turn";

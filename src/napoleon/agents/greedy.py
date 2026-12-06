@@ -5,7 +5,8 @@ toward it. The rest is the same in every game: settle about six cities early, ke
 two builders per city improving the best open tiles (and chopping features when a city is
 building something big), fill every policy slot, keep a few warriors for barbarians, and keep
 every trade route slot filled: build traders until the routes are full and send each idle
-trader to the farthest of its own cities.
+trader to the farthest of its own cities. Spare gold buys what production would otherwise
+take turns to build (see ``_purchase``).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from napoleon.schema import (
     ImproveTile,
     MakeTradeRoute,
     MoveUnit,
+    Purchase,
     RemoveFeature,
     SetCivic,
     SetGovernment,
@@ -37,6 +39,8 @@ from napoleon.sites import GOOD_SITE, can_settle, land_steps, site_value, terrai
 
 REACH = 4  # how far a settler on poor land will walk to a good site
 PATIENCE = 4  # turns a settler looks for good land before it settles wherever it stands
+# A refusal names a city we can't see within 3 tiles of the spot; keep this far from it.
+REFUSED_RADIUS = 4
 SPACING = 4  # Civ VI refuses a city within 3 tiles of another, so sites keep 4 apart
 BUILDERS_PER_CITY = 1.5
 WARRIORS_PER_TWO_CITIES = 1  # one guard per two cities, and at least one
@@ -44,6 +48,11 @@ RETRY_JOBS_AFTER = 8  # turns before a builder tries a tile where it found nothi
 BIG_ITEM_COST = 50  # a city building something this dear is worth chopping for
 CHOPPABLE = {"woods", "forest", "rainforest", "jungle", "marsh"}
 FLAT = {"grassland", "grass", "plains", "tundra"}
+
+# Gold stays in the bank as a cushion: RESERVE_BASE plus RESERVE_PER_CITY for each city. Only
+# gold above it is spent, so an upkeep dip or a sudden need never finds the treasury empty.
+RESERVE_BASE = 50
+RESERVE_PER_CITY = 10
 
 # Per victory goal: what to research and develop first, and what to build in cities.
 GOALS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -100,6 +109,26 @@ IMPROVEMENT_VALUE = {
 }
 
 
+# Production items that are units (fake and civ6 names); everything else is a building.
+UNIT_ITEMS = {
+    "settler",
+    "builder",
+    "trader",
+    "warrior",
+    "scout",
+    "slinger",
+    "archer",
+    "spearman",
+    "horseman",
+    "heavy_chariot",
+    "galley",
+    "quadrireme",
+    "battering_ram",
+    "siege_tower",
+    "catapult",
+    "swordsman",
+    "aztec_eagle_warrior",
+}
 CIVILIAN_TYPES = {"settler", "builder", "trader", "missionary", "apostle", "inquisitor"}
 UNKNOWN_OWNER = -1  # civ6: a foreign civ's unit seen without its owner (at peace unless at war)
 
@@ -232,6 +261,10 @@ class GreedyAgent:
         if decision:
             return decision
 
+        decision = self._purchase(snap, legal)
+        if decision:
+            return decision
+
         waiting = {b.ref_id for b in snap.blockers if b.kind == "unit_needs_orders"}
         claimed: set[Coord] = set()
         for u in sorted((u for u in mine if u.type == "builder"), key=lambda u: u.id):
@@ -323,7 +356,7 @@ class GreedyAgent:
             if can_settle(t.terrain)
             and t.owner is None
             and all(distance(t.coord, c.coord) >= SPACING for c in snap.cities)
-            and all(distance(t.coord, r) > 2 for r in self._refused)
+            and all(distance(t.coord, r) > REFUSED_RADIUS for r in self._refused)
             and all(distance(t.coord, f) >= 4 for f in foreign)
         ]
         return sites
@@ -452,6 +485,40 @@ class GreedyAgent:
         building = sum(1 for c in snap.cities if c.production == "trader" and c.id != city_id)
         return traders + building < snap.trade.capacity
 
+    # Gold ----------------------------------------------------------------------------
+
+    def _purchase(self, snap: Snapshot, legal: set) -> Decision | None:
+        """Spend gold above the reserve. Settlers first while expanding, then builders when
+        they are short, then a trader while routes are not full, then the goal's buildings."""
+        reserve = RESERVE_BASE + RESERVE_PER_CITY * len(snap.cities)
+        spare = snap.player.gold - reserve
+        if spare <= 0:
+            return None
+        mine = [u for u in snap.units if u.owner == snap.player.id]
+        builders = sum(1 for u in mine if u.type == "builder")
+        short_builders = builders < min(
+            BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1
+        )
+        expanding = self._expanding(snap)
+        for item, wanted in (
+            ("settler", expanding),
+            ("builder", short_builders),
+            ("trader", True),
+            *((b, True) for b in GOALS[self.goal]["buildings"]),
+        ):
+            if not wanted:
+                continue
+            for city in sorted(snap.cities, key=lambda c: c.id):
+                if item == "settler" and city.population < 2:
+                    continue
+                if item == "trader" and not self._wants_trader(snap, city.id):
+                    continue
+                cost = city.purchase_costs.get(item)
+                buy = Purchase(city_id=city.id, item=item)
+                if cost is not None and cost <= spare and buy in legal:
+                    return Decision(buy, f"buy {item} in {city.name} for {cost} gold")
+        return None
+
     # Government and policies ---------------------------------------------------------
 
     def _government(self, snap: Snapshot, legal: set) -> Decision | None:
@@ -527,7 +594,15 @@ class GreedyAgent:
             wanted.append("trader")
         if builders < min(BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1):
             wanted.append("builder")
-        wanted += [*GOALS[self.goal]["buildings"], "builder", "warrior"]
+        wanted += GOALS[self.goal]["buildings"]
+        # Then any other building or wonder before more units: an idle city that keeps
+        # turning out builders ends up with more builders than jobs.
+        wanted += sorted(
+            a.item
+            for a in snap.legal_actions
+            if isinstance(a, SetProduction) and a.city_id == city_id and a.item not in UNIT_ITEMS
+        )
+        wanted += ["builder", "warrior"]
         for item in wanted:
             action = SetProduction(city_id=city_id, item=item)
             if action in legal:

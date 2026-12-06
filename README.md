@@ -8,7 +8,7 @@ Status: early. Everything runs on a small deterministic fake game. The civ6-mcp 
 
 ## Layout
 
-- `napoleon.schema`: the turn snapshot and the ten typed actions (move, unit command, production, research, civic, improve tile, remove feature, set policy, set government, end turn), versioned. This is the contract every backend emits.
+- `napoleon.schema`: the turn snapshot and the twelve typed actions (move, unit command, production, research, civic, improve tile, remove feature, set policy, set government, trade route, purchase, end turn), versioned. This is the contract every backend emits.
 - `napoleon.env.CivEnv`: `reset(scenario, seed)`, `observe()`, `step(action)` over any `GameBackend`. Illegal or malformed actions come back as errors and never change the game.
 - `napoleon.fake.FakeCivGame`: a fogged hex map with features, resources and improvements, settlers, warriors, builders (improve a tile or chop a feature for production), cities, production, tech and civic trees, governments with policy slots, traders and trade routes (unlocked by currency; routes pay the origin city gold, food and production), turn blockers, barbarians, simple combat and an expanding rival. Scenarios: `default`, `bad_opening` and `skirmish` (combat-heavy, see [docs/rl.md](docs/rl.md#the-skirmish-scenario)).
 - `napoleon.recording`: JSONL run files with every step, the agent's reasoning, and a full snapshot per turn.

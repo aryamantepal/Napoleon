@@ -130,7 +130,7 @@ def test_greedy_avoids_sites_near_a_refused_founding():
     refused = StepResult(ok=False, error="Error: CANNOT_FOUND|Too close to La Venta")
     found = UnitCommand(unit_id=settler.id, command="found_city")
     agent.observe_result(Decision(found), refused, snap)
-    assert all(distance(c, settler.coord) > 2 for c in agent._sites(snap))
+    assert all(distance(c, settler.coord) > 4 for c in agent._sites(snap))
 
 
 def test_greedy_builder_does_not_walk_back_into_enemy_reach():
@@ -162,3 +162,23 @@ def test_civ6_neighbours_and_civilians_are_not_threats():
     assert not hostile(unit(-1, "galley"), 0)  # another civ, at peace
     assert not hostile(unit(63, "settler"), 0)
     assert not hostile(unit(0, "warrior"), 0)
+
+
+def test_greedy_idle_city_builds_a_building_before_another_builder():
+    from napoleon.agents.greedy import GreedyAgent
+    from napoleon.schema import SetProduction
+
+    agent = GreedyAgent()
+    city = SimpleNamespace(id=1, population=1)
+    snap = SimpleNamespace(
+        cities=[city],
+        units=[SimpleNamespace(owner=0, type="builder"), SimpleNamespace(owner=0, type="warrior")],
+        player=SimpleNamespace(id=0),
+        tiles=[],
+        trade=SimpleNamespace(capacity=0, used=0),
+        legal_actions=[SetProduction(city_id=1, item=i) for i in ("builder", "water_mill")],
+    )
+    agent._expanding = lambda s: False
+    agent._jobs_left = lambda s: 0
+    legal = set(snap.legal_actions)
+    assert agent._production(snap, 1, legal).item == "water_mill"

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "created_at": "2026-12-06T20:31:37+00:00",
+  "reason": "Purchases arrive as one mechanic: schema 0.6's purchase action and City.purchase_costs, the fake game's prices and purchase rules, and greedy's and the prompts' use of them. Split apart, the agent half has no game that supports its actions and the game half has no agent that plays them, so no SPRT can compare the agents on one game.",
+  "base": {
+    "continual": "537c2126770f5d2b",
+    "direct": "c4eeda653cbde54f",
+    "direct+no_cot": "a8669cc2da8e3549",
+    "direct+shots": "ce64b0e0a64173bc",
+    "direct+stance": "136710f3b0f158dd",
+    "direct+turn_log": "7349a7245bf1bac0",
+    "engine": "bad84aa9cc619995",
+    "greedy": "4e8312445743eae9",
+    "random": "1900d5502d8d082b",
+    "react": "d32dc29d43675a3f",
+    "reflexion": "00a9b3fb24a21b4e",
+    "rl-ppo": "1c47e8d3966ae9b2",
+    "rl-q": "81d4e07dfb31fc8e",
+    "voyager": "73d36aca2acb5822",
+    "voyager+turn_log": "757ea498e7852519"
+  },
+  "head": {
+    "continual": "5a7219534f181cae",
+    "direct": "c9d3ca50974394ec",
+    "direct+no_cot": "d13b7c28f4a86a80",
+    "direct+shots": "6edf917bf6f8a723",
+    "direct+stance": "ae91916954ed211e",
+    "direct+turn_log": "6df3a8a6fd6e1fe9",
+    "engine": "74188be96ab18831",
+    "greedy": "442aea2bdf61fc66",
+    "random": "12c0655838163740",
+    "react": "e25195589f27ea02",
+    "reflexion": "b45e9744c2df9c42",
+    "rl-ppo": "b6c49430f5ba65c5",
+    "rl-q": "794e1349d705b2e2",
+    "voyager": "5cfaca750e754607",
+    "voyager+turn_log": "0073a11216168ee0"
+  }
+}
