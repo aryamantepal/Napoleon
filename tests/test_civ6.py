@@ -116,9 +116,10 @@ def test_actions_map_onto_civ6_mcp_calls():
     kinds = {b.kind for b in snap.blockers}
     assert {"city_needs_production", "research_needed", "civic_needed"} <= kinds
 
-    # Districts need a tile, so they are not offered.
-    items = {a.item for a in snap.legal_actions if isinstance(a, SetProduction)}
-    assert items == {"warrior", "settler", "builder", "monument"}
+    # A district is offered with a tile, never without one.
+    sets = [a for a in snap.legal_actions if isinstance(a, SetProduction)]
+    assert {a.item for a in sets if a.at is None} == {"warrior", "settler", "builder", "monument"}
+    assert {a.item for a in sets if a.at is not None} == {"campus"}
     env.step(SetProduction(city_id=city.id, item="monument"))
     assert source.calls[-1] == ("set_city_production", city.id, "BUILDING", "BUILDING_MONUMENT")
     env.step(SetResearch(tech="pottery"))
@@ -388,3 +389,13 @@ def test_moves_never_enter_foreign_borders():
     for a in snap.legal_actions:
         if isinstance(a, MoveUnit):
             assert tiles[a.to].owner in (None, snap.player.id)
+
+
+def test_wonders_are_not_offered_without_a_tile():
+    from types import SimpleNamespace as NS
+
+    from napoleon.civ6.translate import _is_wonder
+
+    assert _is_wonder(NS(category="BUILDING", gold_cost=-1))
+    assert not _is_wonder(NS(category="BUILDING", gold_cost=120))
+    assert not _is_wonder(NS(category="UNIT", gold_cost=-1))

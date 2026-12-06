@@ -72,14 +72,25 @@ GOALS: dict[str, dict[str, tuple[str, ...]]] = {
             "engineering",
         ),
         "civic": ("code_of_laws", "craftsmanship", "early_empire", "political_philosophy"),
-        "buildings": ("library", "granary", "monument"),
+        "districts": ("campus", "commercial_hub"),
+        "buildings": ("library", "market", "granary", "monument"),
     },
     "culture": {
         "tech": ("pottery", "mining", "writing", "currency", "masonry", "bronze_working"),
         "civic": ("code_of_laws", "early_empire", "craftsmanship", "political_philosophy"),
-        "buildings": ("monument", "library", "granary"),
+        "districts": ("commercial_hub", "campus"),
+        "buildings": ("monument", "market", "library", "granary"),
     },
 }
+# What a district likes to sit beside (fake and civ6 names): terrain, feature or improvement.
+# Campus: mountains and jungle, as in Civ VI. Commercial hub: water and farmland.
+DISTRICT_LIKES: dict[str, frozenset[str]] = {
+    "campus": frozenset({"mountains", "mountain", "rainforest", "jungle", "woods", "forest"}),
+    "commercial_hub": frozenset({"ocean", "coast", "lake", "farm", "plantation"}),
+    "industrial_zone": frozenset({"hills", "mine", "quarry"}),
+}
+# Buildings that need a district, so they follow it in the build order.
+DISTRICT_BUILDINGS = {"campus": "library", "commercial_hub": "market"}
 GOVERNMENT_RANK = ("classical_republic", "oligarchy", "monarchy", "chiefdom")
 # Policy value while expanding, and once the cities are founded. Higher goes in first.
 EXPANDING = {
@@ -158,6 +169,7 @@ class GreedyAgent:
         self._held: set[tuple[int, int]] = set()  # (turn, unit) told to wait after a stuck move
         self._turn = 0
         self._refused: set[Coord] = set()  # tiles where found_city was refused as too close
+        self._failed: set[tuple] = set()  # (turn, action) the game refused this turn
 
     def reset(self, seed: int) -> None:
         self._seen = {}
@@ -167,11 +179,22 @@ class GreedyAgent:
         self._held = set()
         self._turn = 0
         self._refused = set()
+        self._failed = set()
 
     def act(self, snap: Snapshot) -> Decision:
         if snap.turn < self._turn:  # a new game without reset()
             self._sent, self._held, self._refused = set(), set(), set()
         self._turn = snap.turn
+        failed = {a for t, a in self._failed if t == snap.turn}
+        if failed:  # don't ask again for what the game refused this turn
+            # A refused policy means the policy screen is closed this turn: try no other.
+            no_policy = any(isinstance(a, SetPolicy) for a in failed)
+            legal = tuple(
+                a
+                for a in snap.legal_actions
+                if a not in failed and not (no_policy and isinstance(a, SetPolicy))
+            )
+            snap = snap.model_copy(update={"legal_actions": legal})
         decision = self._choose(snap)
         a = decision.action
         if isinstance(a, MoveUnit):
@@ -187,8 +210,10 @@ class GreedyAgent:
         return decision
 
     def observe_result(self, decision: Decision, result: StepResult, nxt: Snapshot) -> None:
-        """Remember where a city was refused for being too close to one we can't see."""
+        """Remember refused actions for the turn, and tiles too close to a city we can't see."""
         a = decision.action
+        if not result.ok and not isinstance(a, EndTurn):
+            self._failed.add((nxt.turn, a))
         if (
             isinstance(a, UnitCommand)
             and a.command == "found_city"
@@ -579,6 +604,43 @@ class GreedyAgent:
             and snap.turn - self._idle.get(t.coord, -99) >= RETRY_JOBS_AFTER
         )
 
+    def _build_order(self) -> list[str]:
+        """The goal's districts, each followed by its building, then the other buildings."""
+        goal = GOALS[self.goal]
+        order: list[str] = []
+        for district in goal["districts"]:
+            order.append(district)
+            if district in DISTRICT_BUILDINGS:
+                order.append(DISTRICT_BUILDINGS[district])
+        return order + [b for b in goal["buildings"] if b not in order]
+
+    def _district(self, snap: Snapshot, city_id: int, district: str) -> SetProduction | None:
+        """Start ``district`` on the offered tile that sits beside the most it likes."""
+        tiles = {t.coord: t for t in snap.tiles}
+        options = [
+            a
+            for a in snap.legal_actions
+            if isinstance(a, SetProduction)
+            and a.city_id == city_id
+            and a.item == district
+            and a.at is not None
+        ]
+        if not options:
+            return None
+        likes = DISTRICT_LIKES.get(district, frozenset())
+
+        def rank(a: SetProduction) -> tuple[int, int, int]:
+            at = a.at
+            assert at is not None  # options hold only placements
+            adjacency = sum(
+                1
+                for n in neighbors(at)
+                if n in tiles and likes & {tiles[n].terrain, tiles[n].feature, tiles[n].improvement}
+            )
+            return adjacency, -at.q, -at.r
+
+        return max(options, key=rank)
+
     def _production(self, snap: Snapshot, city_id: int, legal: set[Action]) -> SetProduction:
         city = next(c for c in snap.cities if c.id == city_id)
         mine = [u for u in snap.units if u.owner == snap.player.id]
@@ -594,7 +656,7 @@ class GreedyAgent:
             wanted.append("trader")
         if builders < min(BUILDERS_PER_CITY * len(snap.cities), self._jobs_left(snap) + 1):
             wanted.append("builder")
-        wanted += GOALS[self.goal]["buildings"]
+        wanted += self._build_order()
         # Then any other building or wonder before more units: an idle city that keeps
         # turning out builders ends up with more builders than jobs.
         wanted += sorted(
@@ -604,6 +666,11 @@ class GreedyAgent:
         )
         wanted += ["builder", "warrior"]
         for item in wanted:
+            if item in DISTRICT_LIKES:
+                placed = self._district(snap, city_id, item)
+                if placed is not None:
+                    return placed
+                continue
             action = SetProduction(city_id=city_id, item=item)
             if action in legal:
                 return action
