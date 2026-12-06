@@ -3,13 +3,21 @@
 import asyncio
 from types import SimpleNamespace
 
-from napoleon.civ6.live import LiveSource
+from napoleon.civ6.live import LiveSource, base_game_lua, pick_policies
 from napoleon.civ6.source import is_error
 
 
 class FakeConn:
-    def __init__(self) -> None:
+    def __init__(self, found: bool = True) -> None:
         self.reconnects = 0
+        self.found = found
+        self.scripts: list[str] = []
+
+    async def execute_write(self, code: str) -> list[str]:
+        self.scripts.append(code)
+        if len(self.scripts) == 1:
+            return []
+        return ["RESULT|FOUND" if self.found else "RESULT|NOT_FOUND"]
 
     async def reconnect(self) -> None:
         self.reconnects += 1
@@ -18,16 +26,12 @@ class FakeConn:
 class FakeGameState:
     """Answers reads only after ``loading_polls`` reconnects, like a reloading game."""
 
-    def __init__(self, load_result: str = "Loading save: s.", loading_polls: int = 2) -> None:
-        self.conn = FakeConn()
-        self.load_result = load_result
+    def __init__(self, found: bool = True, loading_polls: int = 2) -> None:
+        self.conn = FakeConn(found)
         self.loading_polls = loading_polls
         self._save_load_history = [(0.0, 40, "s"), (1.0, 80, "s")]
         self._run_aborted = True
         self._last_snapshot = object()
-
-    async def load_game_save(self, save_name: str) -> str:
-        return self.load_result
 
     async def get_game_overview(self):
         if self.conn.reconnects <= self.loading_polls:
@@ -36,7 +40,8 @@ class FakeGameState:
 
 
 def load(gs: FakeGameState, timeout: float = 1.0) -> str:
-    src = LiveSource(gs, lua=None, load_timeout=timeout, poll_every=0.001)
+    lua = SimpleNamespace(SENTINEL="END")
+    src = LiveSource(gs, lua=lua, load_timeout=timeout, poll_every=0.001)
     return asyncio.run(src.load_game_save("s"))
 
 
@@ -55,8 +60,14 @@ def test_load_that_never_finishes_is_an_error():
 
 
 def test_refused_load_is_passed_through_without_waiting():
-    gs = FakeGameState(load_result="Error: Save 's' not found")
+    gs = FakeGameState(found=False)
     assert is_error(load(gs)) and gs.conn.reconnects == 0
+
+
+def test_load_matches_the_save_with_or_without_its_extension():
+    gs = FakeGameState()
+    load(gs)
+    assert 's.Name == "s" or s.Name == "s.Civ6Save"' in gs.conn.scripts[0]
 
 
 def test_end_turn_refusals_count_as_errors():
@@ -64,3 +75,52 @@ def test_end_turn_refusals_count_as_errors():
     assert is_error("End turn requested (turn is still 12). Check get_pending_diplomacy")
     assert is_error("RUN ABORTED — save scumming threshold exceeded.")
     assert not is_error("Turn 12 ended. Now turn 13.")
+
+
+def test_base_game_lua_guards_expansion_calls():
+    code = "local favor = p:GetFavor()\nlocal cult = c:GetCulturalIdentity()\nprint(1)"
+    out = base_game_lua(code)
+    assert '__napCall(p, "GetFavor", 0)' in out
+    assert '__napCall(c, "GetCulturalIdentity", nil)' in out
+    assert out.splitlines()[0].startswith("local function __napCall")
+    assert out.count("\n") == code.count("\n")
+
+
+def test_base_game_lua_shims_eras_on_the_first_line():
+    code = "local a = 1\nlocal e = Game.GetEras():GetCurrentEra()"
+    out = base_game_lua(code)
+    assert "__napEras():GetCurrentEra()" in out
+    assert out.count("\n") == code.count("\n")
+    assert out.splitlines()[0].startswith("local function __napEras()")
+
+
+def test_base_game_lua_leaves_other_code_alone():
+    code = "print(p:GetScore())"
+    assert base_game_lua(code) == code
+
+
+def test_base_game_lua_guards_expansion_calls_with_arguments():
+    out = base_game_lua("local g = pDiplo:GetGrievancesAgainst(i)")
+    assert out.endswith('local g = __napCall(pDiplo, "GetGrievancesAgainst", 0, i)')
+
+
+def test_pick_policies_fills_empty_slots_by_preference_and_type():
+    def slot(i, kind, cur=None):
+        return SimpleNamespace(slot_index=i, slot_type=kind, current_policy=cur)
+
+    def pol(name, kind):
+        return SimpleNamespace(policy_type=name, slot_type=kind)
+
+    status = SimpleNamespace(
+        slots=[slot(0, "SLOT_MILITARY"), slot(1, "SLOT_ECONOMIC"), slot(2, "SLOT_WILDCARD")],
+        available_policies=[
+            pol("POLICY_GOD_KING", "SLOT_ECONOMIC"),
+            pol("POLICY_SURVEY", "SLOT_MILITARY"),
+            pol("POLICY_URBAN_PLANNING", "SLOT_ECONOMIC"),
+        ],
+    )
+    assert pick_policies(status) == {
+        0: "POLICY_SURVEY",
+        1: "POLICY_URBAN_PLANNING",
+        2: "POLICY_GOD_KING",
+    }

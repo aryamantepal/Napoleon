@@ -10,6 +10,7 @@ against the game once; the setup notes list it as a first-session check.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -26,6 +27,128 @@ for _, unit in Players[me]:GetUnits():Members() do
     end
 end
 print("{sentinel}")
+"""
+
+
+# civ6-mcp's Lua assumes Gathering Storm. On the base game, expansion methods such as
+# Player:GetFavor, City:GetCulturalIdentity and Game.GetEras are nil, and calling them
+# fails the whole read. Guarded calls give a default instead. The prelude goes on the
+# script's first line so error line numbers stay the same.
+BASE_GAME_PRELUDE = (
+    "local function __napEras() "
+    "if Game.GetEras then return Game.GetEras() end "
+    "local era = Players[Game.GetLocalPlayer()]:GetEra() "
+    "local zero = function() return 0 end "
+    "return {GetCurrentEra = function() return era end, GetPlayerCurrentScore = zero, "
+    "GetPlayerDarkAgeThreshold = zero, GetPlayerGoldenAgeThreshold = zero} end "
+)
+# Expansion-only methods and what a guarded call returns when the method is missing.
+EXPANSION_METHODS = {
+    "GetFavor": "0",
+    "GetCulturalIdentity": "nil",
+    "GetGrievancesAgainst": "0",
+}
+CALL_PRELUDE = (
+    "local function __napCall(o, m, d, ...) "
+    "local f = o[m] if f then return f(o, ...) end return d end "
+)
+_EXPANSION_CALL = re.compile(r"\b(\w+):(" + "|".join(EXPANSION_METHODS) + r")\((\)?)")
+
+
+def _guard(m: re.Match) -> str:
+    obj, method, closed = m[1], m[2], m[3]
+    head = f'__napCall({obj}, "{method}", {EXPANSION_METHODS[method]}'
+    return head + ")" if closed else head + ", "
+
+
+def base_game_lua(code: str) -> str:
+    """Make civ6-mcp's Lua run on the base game, without the expansions."""
+    prelude = ""
+    guarded = _EXPANSION_CALL.sub(_guard, code)
+    if guarded != code:
+        prelude += CALL_PRELUDE
+    if "Game.GetEras()" in guarded:
+        prelude += BASE_GAME_PRELUDE
+        guarded = guarded.replace("Game.GetEras()", "__napEras()")
+    return prelude + guarded
+
+
+class BaseGameConnection:
+    """A civ6-mcp ``GameConnection`` that runs its Lua through ``base_game_lua``."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+    async def execute_read(self, code: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._conn.execute_read(base_game_lua(code), *args, **kwargs)
+
+    async def execute_write(self, code: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._conn.execute_write(base_game_lua(code), *args, **kwargs)
+
+    async def execute_in_state(self, state: Any, code: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._conn.execute_in_state(state, base_game_lua(code), *args, **kwargs)
+
+
+# Policies the stopgap slots first, best first; anything else of the right type follows.
+POLICY_PREFERENCE = (
+    "POLICY_URBAN_PLANNING",
+    "POLICY_ILKUM",
+    "POLICY_GOD_KING",
+    "POLICY_COLONIZATION",
+    "POLICY_NATURAL_PHILOSOPHY",
+    "POLICY_RATIONALISM",
+    "POLICY_DISCIPLINE",
+    "POLICY_AGOGE",
+    "POLICY_CONSCRIPTION",
+)
+
+
+def pick_policies(status: Any) -> dict[int, str]:
+    """Fill each empty slot with the most preferred unused policy that fits it."""
+    rank = {p: i for i, p in enumerate(POLICY_PREFERENCE)}
+    used = {s.current_policy for s in status.slots if s.current_policy}
+    picks: dict[int, str] = {}
+    for slot in status.slots:
+        if slot.current_policy:
+            continue
+        fits = [
+            p
+            for p in status.available_policies
+            if p.policy_type not in used
+            and (slot.slot_type == "SLOT_WILDCARD" or p.slot_type == slot.slot_type)
+        ]
+        if fits:
+            best = min(fits, key=lambda p: rank.get(p.policy_type, len(rank)))
+            picks[slot.slot_index] = best.policy_type
+            used.add(best.policy_type)
+    return picks
+
+
+# Starts a load of save {name} (with or without .Civ6Save). The list arrives as an
+# event; the result is left in ExposedMembers.NapLoad for polling.
+LOAD_SAVE_LUA = """
+if not ExposedMembers then ExposedMembers = {} end
+ExposedMembers.NapLoad = nil
+local function OnResults(fileList, qid)
+    UI.CloseFileListQuery(qid)
+    LuaEvents.FileListQueryResults.Remove(OnResults)
+    for _, s in ipairs(fileList) do
+        if s.Name == "{name}" or s.Name == "{name}.Civ6Save" then
+            ExposedMembers.NapLoad = "FOUND"
+            Network.LeaveGame()
+            Network.LoadGame(s, ServerType.SERVER_TYPE_NONE)
+            return
+        end
+    end
+    ExposedMembers.NapLoad = "NOT_FOUND"
+end
+LuaEvents.FileListQueryResults.Add(OnResults)
+UI.QuerySaveGameList(SaveLocations.LOCAL_STORAGE, SaveTypes.SINGLE_PLAYER,
+    SaveLocationOptions.NORMAL + SaveLocationOptions.AUTOSAVE
+    + SaveLocationOptions.QUICKSAVE + SaveLocationOptions.LOAD_METADATA)
 """
 
 
@@ -48,13 +171,12 @@ class LiveSource:
     async def load_game_save(self, save_name: str) -> str:
         """Load a save and return once the reloaded game answers reads.
 
-        civ6-mcp's ``load_game_save`` returns as soon as the load starts. The reload
-        tears down the Lua states, so this reconnects and polls until the game reads
-        back. It also forgets earlier loads: civ6-mcp counts loads across different
-        turns as save scumming and aborts the run, but every Napoleon episode starts
-        with one.
+        The load starts through Lua (``_start_load``). The reload tears down the Lua
+        states, so this reconnects and polls until the game reads back. It also
+        forgets earlier loads: civ6-mcp counts loads across different turns as save
+        scumming and aborts the run, but every Napoleon episode starts with one.
         """
-        result: str = await self._gs.load_game_save(save_name)
+        result: str = await self._start_load(save_name)
         if result.lstrip().startswith(("Error", "ERR", "FAILED")):
             return result
         self._gs._save_load_history.clear()
@@ -73,8 +195,46 @@ class LiveSource:
                 last_error = exc
         return f"Error: {save_name!r} did not finish loading: {last_error}"
 
+    async def _start_load(self, save_name: str) -> str:
+        """Find a save in the game's own list and start loading it.
+
+        Not civ6-mcp's ``load_game_save``: on macOS the game lists saves with their
+        ``.Civ6Save`` extension, civ6-mcp matches the bare name, misses, and falls
+        back to killing and relaunching the game to load through the menus. This
+        matches either form and never touches the game process.
+        """
+        conn = self._gs.conn
+        sentinel = self._lq.SENTINEL
+        name = save_name.replace("\\", "\\\\").replace('"', '\\"')
+        await conn.execute_write(LOAD_SAVE_LUA.replace("{name}", name) + f'print("{sentinel}")')
+        for _ in range(40):
+            await asyncio.sleep(0.25)
+            lines = await conn.execute_write(
+                'if ExposedMembers.NapLoad then print("RESULT|" .. ExposedMembers.NapLoad) '
+                f'else print("PENDING") end; print("{sentinel}")'
+            )
+            if "RESULT|FOUND" in lines:
+                return f"Loading save: {save_name}."
+            if "RESULT|NOT_FOUND" in lines:
+                return f"Error: save {save_name!r} is not in the game's save list."
+        return f"Error: the game did not answer the save list query for {save_name!r}."
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._gs, name)
+
+    async def end_turn(self) -> str:
+        """End the turn, first filling empty policy slots if the game demands it.
+
+        A stopgap until agents choose policies themselves: Napoleon has no policy
+        action yet, so ``ENDTURN_BLOCKING_FILL_CIVIC_SLOT`` would block every turn.
+        """
+        blockers = await self.end_turn_blockers()
+        if any(kind == "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" for kind, _ in blockers):
+            assignments = pick_policies(await self._gs.get_policies())
+            if assignments:
+                await self._gs.set_policies(assignments)
+        result: str = await self._gs.end_turn()
+        return result
 
     async def end_turn_blockers(self) -> list[tuple[str, str]]:
         lines = await self._gs.conn.execute_write(self._lq.build_end_turn_blocking_query())
@@ -113,5 +273,5 @@ def connect(
     loop = asyncio.new_event_loop()
     conn = GameConnection(host=host, port=port)
     loop.run_until_complete(conn.connect())
-    source = LiveSource(GameState(conn), lq)
+    source = LiveSource(GameState(BaseGameConnection(conn)), lq)
     return Civ6Backend(source, saves, max_turns=max_turns, loop=loop)
