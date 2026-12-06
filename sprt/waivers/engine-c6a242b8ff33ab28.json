@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "created_at": "2026-12-06T20:29:26+00:00",
+  "reason": "Builders, chopping and policies arrive as one mechanic: schema 0.4's improve_tile, remove_feature, set_policy and set_government, the fake game's rules for them, and the greedy rewrite and prompts that use them. Split apart, the agent half has no game that supports its actions and the game half has no agent that plays them, so no SPRT can compare the agents on one game.",
+  "base": {
+    "continual": "ba7cd7c60e8b016c",
+    "direct": "ac65e1c47f48e41f",
+    "direct+no_cot": "fb4ee45e92e9a0dd",
+    "direct+shots": "07d266af4c9855c5",
+    "direct+stance": "993976ad2435bfeb",
+    "direct+turn_log": "1a9c606e7c1033a1",
+    "engine": "a9b12ffa3c8ab956",
+    "greedy": "d8951063b03a4cc3",
+    "random": "0578a4d8c61ee39d",
+    "react": "b55e909aa8e8c25c",
+    "reflexion": "55523ba587000e2f",
+    "rl-ppo": "52ebc4cc489394d6",
+    "rl-q": "f8a3d6be88baeac9",
+    "voyager": "cce439154655348a",
+    "voyager+turn_log": "0b3f5dcbb4f829f2"
+  },
+  "head": {
+    "continual": "f1afe9e8075470ed",
+    "direct": "292d5d509b337731",
+    "direct+no_cot": "27946d558804cc05",
+    "direct+shots": "6137785ab0d3f27e",
+    "direct+stance": "a4d592ade1323c62",
+    "direct+turn_log": "5e0fec6b9622aab4",
+    "engine": "c6a242b8ff33ab28",
+    "greedy": "5288e9f1b62305c4",
+    "random": "9e6e52531e027f5a",
+    "react": "116f6ef4d638cfc7",
+    "reflexion": "4d227cf50080214e",
+    "rl-ppo": "b1c1b9f190267f00",
+    "rl-q": "61490430c0960934",
+    "voyager": "3f084a83c81d29a0",
+    "voyager+turn_log": "19a58f7d03cca9e8"
+  }
+}
