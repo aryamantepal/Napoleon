@@ -441,6 +441,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gate.add_argument("--base-ref", default="origin/main", help="what the branch is compared with")
     gate.add_argument("--summary", type=Path, default=None, help="also append markdown here")
+    gate.add_argument(
+        "--waive",
+        metavar="REASON",
+        default=None,
+        help="first record a maintainer waiver for this branch's engine change (docs/sprt.md)",
+    )
     return parser
 
 
@@ -568,8 +574,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sprt":
         return _sprt(args)
     if args.command == "gate":
-        from napoleon.gate import render, run_gate
+        from napoleon.gate import render, run_gate, write_waiver
 
+        if args.waive is not None:
+            try:
+                path = write_waiver(args.base_ref, args.waive)
+            except ValueError as exc:
+                print(f"napoleon: {exc}", file=sys.stderr)
+                return 1
+            print(f"wrote {path}; commit it")
         verdict = run_gate(args.base_ref)
         text = render(verdict, args.base_ref)
         print(text)

@@ -15,6 +15,11 @@ compares the lock on the base branch with the pull request's and requires:
   any other code under ``src/`` or ``models/`` (an engine change comes alone, so every agent
   change is measured on one game), and then needs no SPRT: the engine is gated by its formal
   checks instead (``tests/test_formal_engine.py``).
+- **Waivers.** A new game mechanic changes the game and the agents that use it together, so
+  it cannot come alone. The maintainer may then record a waiver (``sprt/waivers/``) for that
+  exact change: every probe's fingerprint at the base and at the head. The gate accepts the
+  change it names, says it was waived, and stops accepting it once any fingerprint moves. A
+  waiver covers only an engine change; an agent change on an unchanged game needs its SPRT.
 
 A report counts only if its fingerprints are the ones in the locks (so it tested this code),
 it replays consistently (``sprt.replay_report``), and its test is no looser than ``MAX_WIDTH``
@@ -25,21 +30,42 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from napoleon.probes import ENGINE, LOCK_PATH, fingerprints, parse_lock
 from napoleon.sprt import SPRTReport, replay_report
 
 REPORTS_DIR = Path("sprt/reports")
+WAIVERS_DIR = Path("sprt/waivers")
 MAX_WIDTH = 200.0  # Elo between H0 and H1
 MAX_ERROR = 0.1  # alpha and beta
 # Files an engine change may touch under src/ and models/.
 ENGINE_PATHS = ("src/napoleon/fake/", "src/napoleon/hexgrid.py")
 
 Lock = dict[str, dict[str, object]]
+
+
+class Waiver(BaseModel):
+    """The maintainer's acceptance, without an SPRT, of one engine change made together with
+    other code: the change from every probe's ``base`` fingerprint to its ``head`` one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1] = 1
+    created_at: str
+    reason: str = Field(min_length=1)
+    base: dict[str, str]
+    head: dict[str, str]
+
+
+def _prints(lock: Lock) -> dict[str, str]:
+    return {name: str(entry.get("fingerprint")) for name, entry in lock.items()}
 
 
 def flags_of(entry: dict[str, object]) -> frozenset[str]:
@@ -89,16 +115,18 @@ def check(
     head: Lock,
     reports: list[tuple[Path, SPRTReport]],
     changed_files: list[str] | None = None,
+    waivers: Sequence[tuple[Path, Waiver]] = (),
 ) -> Verdict:
     """Decide whether the change from ``base`` to ``head`` is backed by ``reports``.
 
-    ``changed_files`` (paths relative to the repository) is needed only for an engine change."""
+    ``changed_files`` (paths relative to the repository) is needed only for an engine change,
+    and ``waivers`` count only there."""
     v = Verdict()
     if base is None:
         v.note("the base branch has no fingerprint lock, so there is nothing to compare")
         return v
     if ENGINE in base and ENGINE in head and _fp(base, ENGINE) != _fp(head, ENGINE):
-        return _engine_change(v, base, head, changed_files)
+        return _engine_change(v, base, head, changed_files, waivers)
     changed = sorted(n for n in head if n in base and _fp(head, n) != _fp(base, n))
     added = sorted(n for n in head if n not in base)
     removed = sorted(n for n in base if n not in head)
@@ -182,7 +210,13 @@ def check(
     return v
 
 
-def _engine_change(v: Verdict, base: Lock, head: Lock, changed_files: list[str] | None) -> Verdict:
+def _engine_change(
+    v: Verdict,
+    base: Lock,
+    head: Lock,
+    changed_files: list[str] | None,
+    waivers: Sequence[tuple[Path, Waiver]] = (),
+) -> Verdict:
     moved = sorted(n for n in head if n != ENGINE and n in base and _fp(head, n) != _fp(base, n))
     if changed_files is None:
         v.fail("the engine changed, but the changed files are unknown")
@@ -194,10 +228,26 @@ def _engine_change(v: Verdict, base: Lock, head: Lock, changed_files: list[str] 
     )
     added = sorted(n for n in head if n not in base)
     if other or added:
+        what = ", ".join(f"`{f}`" for f in other + added)
+        hit = next(
+            (
+                (path, w)
+                for path, w in waivers
+                if w.base == _prints(base) and w.head == _prints(head)
+            ),
+            None,
+        )
+        if hit is not None:
+            path, w = hit
+            v.note(
+                f"WAIVED, not measured by an SPRT: the engine changed together with other code "
+                f"({what}). Reason: {w.reason} (see {path})"
+            )
+            return v
         v.fail(
-            "the engine changed together with other code ("
-            + ", ".join(f"`{f}`" for f in other + added)
-            + "); an engine change comes alone, so each agent change is measured on one game"
+            f"the engine changed together with other code ({what}); an engine change comes "
+            "alone, so each agent change is measured on one game. If it cannot be split, the "
+            "maintainer may waive it: `napoleon gate --waive REASON` (docs/sprt.md)"
         )
         return v
     v.note(
@@ -231,6 +281,41 @@ def load_reports(root: Path = REPORTS_DIR) -> tuple[list[tuple[Path, SPRTReport]
     return reports, errors
 
 
+def load_waivers(root: Path = WAIVERS_DIR) -> tuple[list[tuple[Path, Waiver]], list[str]]:
+    waivers, errors = [], []
+    for path in sorted(root.glob("*.json")) if root.exists() else []:
+        try:
+            waivers.append((path, Waiver.model_validate_json(path.read_text("utf-8"))))
+        except (ValidationError, ValueError) as exc:
+            errors.append(f"{path}: not a valid waiver ({str(exc).splitlines()[0]})")
+    return waivers, errors
+
+
+def write_waiver(base_ref: str, reason: str, root: Path = WAIVERS_DIR) -> Path:
+    """Record the maintainer's waiver for this branch's engine change against ``base_ref``."""
+    base = base_lock(base_ref)
+    if base is None:
+        raise ValueError(f"{base_ref} has no fingerprint lock, so there is nothing to waive")
+    head = parse_lock(LOCK_PATH.read_text("utf-8")) if LOCK_PATH.exists() else {}
+    actual = fingerprints()
+    if any(actual.get(n) != _fp(head, n) for n in set(actual) | set(head)):
+        raise ValueError(
+            "sprt/fingerprints.json is not current: run `napoleon fingerprint --write`"
+        )
+    if _fp(base, ENGINE) == _fp(head, ENGINE):
+        raise ValueError("the engine did not change: an agent change needs an SPRT, not a waiver")
+    waiver = Waiver(
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        reason=reason,
+        base=_prints(base),
+        head=_prints(head),
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"engine-{_fp(head, ENGINE)}.json"
+    path.write_text(waiver.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def base_lock(ref: str) -> Lock | None:
     """The lock at ``ref``, or ``None`` if that commit has none."""
     proc = subprocess.run(
@@ -260,9 +345,10 @@ def run_gate(base_ref: str) -> Verdict:
         )
         return v
     reports, errors = load_reports()
-    for e in errors:
+    waivers, waiver_errors = load_waivers()
+    for e in errors + waiver_errors:
         v.fail(e)
-    result = check(base_lock(base_ref), head, reports, changed_paths(base_ref))
+    result = check(base_lock(base_ref), head, reports, changed_paths(base_ref), waivers)
     v.ok = v.ok and result.ok
     v.lines += result.lines
     return v
