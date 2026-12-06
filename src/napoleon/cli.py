@@ -82,6 +82,20 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
         "(default: sample for ppo checkpoints, argmax for q)",
     )
     llm.add_argument("--no-verify", action="store_true", help="voyager: store skills untested")
+    llm.add_argument(
+        "--advisor-every", type=int, default=None, help="mastaba: turns between plans (5)"
+    )
+    llm.add_argument(
+        "--turn-tokens",
+        type=int,
+        default=None,
+        help="mastaba: cap on the tokens a turn's LLM calls may use (10000)",
+    )
+    llm.add_argument(
+        "--no-batch",
+        action="store_true",
+        help="mastaba: one LLM call per worker instead of one per turn",
+    )
     cont = parser.add_argument_group("continual harness", "for --agent continual")
     cont.add_argument(
         "--bootstrap-from",
@@ -768,6 +782,9 @@ def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
         "base": args.base,
         "max_reflections": args.max_reflections,
         "verify": False if args.no_verify else None,
+        "advisor_every": args.advisor_every,
+        "turn_tokens": args.turn_tokens,
+        "batch": False if args.no_batch else None,
     }
 
 
