@@ -42,11 +42,17 @@ On macOS and Windows a save is found and loaded through Lua. If Lua cannot see i
 civ6-mcp falls back to clicking through the menus with OCR, which needs its
 `launcher` extra (`pip install 'civ6-mcp[launcher-macos]'`) and a windowed game.
 
-- civ6-mcp's Lua calls expansion-only methods (`GetFavor`, `GetCulturalIdentity`,
-  `Game.GetEras`). On the base game these are nil, so `BaseGameConnection` rewrites each
-  script into guarded calls that return defaults (favor 0, no loyalty, era score 0).
-  If another read fails with `function expected instead of nil`, add the method to
-  `EXPANSION_METHODS`.
+- civ6-mcp's Lua calls methods that are nil on the base game or in the GameCore state
+  (`GetFavor`, `GetCulturalIdentity`, `GetGrievancesAgainst`, `UnitManager.CanStartOperation`,
+  `Game.GetEras`). `BaseGameConnection` rewrites each script so a missing method returns a
+  default instead of failing the read: favor 0, no loyalty, era score 0, and an operation
+  that cannot be confirmed counts as not startable. Both `obj:Method(...)` and
+  `obj.Method(...)` calls are guarded, whatever the receiver (`Players[me]`, `a.b`,
+  `p:GetDiplomacy()`), and a method that exists runs unchanged. Reads run in GameCore and
+  writes in InGame, and GameCore lacks some methods InGame has. If a read fails
+  with `function expected instead of nil`, find the method on the failing line (the
+  script's line numbers are kept) and add it to `EXPANSION_METHODS` in
+  `src/napoleon/civ6/live.py` with a default.
 
 ## Starting saves
 
