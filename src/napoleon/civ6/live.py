@@ -225,9 +225,10 @@ class LiveSource:
     async def end_turn(self) -> str:
         """End the turn, first filling empty policy slots if the game demands it.
 
-        A stopgap until agents choose policies themselves: Napoleon has no policy
-        action yet, so ``ENDTURN_BLOCKING_FILL_CIVIC_SLOT`` would block every turn.
+        Policy filling is a fallback for slot blockers no policy action cleared. Pending
+        diplomacy is answered first (``_settle_diplomacy``), since agents can't.
         """
+        await self._settle_diplomacy()
         blockers = await self.end_turn_blockers()
         if any(kind == "ENDTURN_BLOCKING_FILL_CIVIC_SLOT" for kind, _ in blockers):
             assignments = pick_policies(await self._gs.get_policies())
@@ -235,6 +236,21 @@ class LiveSource:
                 await self._gs.set_policies(assignments)
         result: str = await self._gs.end_turn()
         return result
+
+    async def _settle_diplomacy(self, rounds: int = 6) -> None:
+        """Answer what civ6-mcp's end_turn refuses to pass: open dialogs and offered deals.
+
+        Napoleon has no diplomacy actions, so first meetings get a friendly answer, a deal
+        that only gives us something (a delegation) is accepted, and any other is declined.
+        """
+        for _ in range(rounds):
+            sessions = await self._gs.get_diplomacy_sessions()
+            if not sessions:
+                break
+            for s in sessions:
+                await self._gs.diplomacy_respond(s.other_player_id, "POSITIVE")
+        for deal in await self._gs.get_pending_deals():
+            await self._gs.respond_to_deal(deal.other_player_id, not deal.items_from_us)
 
     async def end_turn_blockers(self) -> list[tuple[str, str]]:
         lines = await self._gs.conn.execute_write(self._lq.build_end_turn_blocking_query())
@@ -246,6 +262,27 @@ class LiveSource:
             READY_UNITS_LUA.replace("{sentinel}", self._lq.SENTINEL)
         )
         return [int(line.split("|")[1]) for line in lines if line.startswith("READY|")]
+
+    async def available_governments(self) -> list[tuple[str, bool]]:
+        """Unlocked governments as ``(GOVERNMENT_*, is_current)``, from civ6-mcp's own query.
+
+        Unverified on the base game: it reads ``GameInfo.Government_SlotCounts``.
+        """
+        lines = await self._gs.conn.execute_write(self._lq.build_available_governments_query())
+        out = []
+        for line in lines:
+            parts = line.split("|")
+            if parts[0] == "GOV" and len(parts) >= 4:
+                out.append((parts[1], parts[3] == "CURRENT"))
+        return out
+
+    async def consider_government_change(self) -> str:
+        """Dismiss the "consider a government change" blocker, the way civ6-mcp's end_turn does."""
+        await self._gs.conn.execute_write(
+            "Players[Game.GetLocalPlayer()]:GetCulture():SetGovernmentChangeConsidered(true) "
+            f'print("OK") print("{self._lq.SENTINEL}")'
+        )
+        return "OK:GOVERNMENT_CHANGE_CONSIDERED"
 
     async def run_lua(self, code: str, *, core: bool = False) -> list[str]:
         """Run Lua and return its printed lines (``core`` picks the GameCore state)."""
@@ -261,6 +298,7 @@ def connect(
     host: str = "127.0.0.1",
     port: int = 4318,
     max_turns: int | None = None,
+    attach: bool = False,
 ) -> Civ6Backend:
     """Open a FireTuner connection and return a ready-to-reset backend."""
     try:
@@ -274,4 +312,4 @@ def connect(
     conn = GameConnection(host=host, port=port)
     loop.run_until_complete(conn.connect())
     source = LiveSource(GameState(BaseGameConnection(conn)), lq)
-    return Civ6Backend(source, saves, max_turns=max_turns, loop=loop)
+    return Civ6Backend(source, saves, max_turns=max_turns, loop=loop, attach=attach)

@@ -166,4 +166,18 @@ The numbered notes below say what each check does, for fixing a failure by hand.
    civ6-mcp's strategic map read.
 6. **Fog.** Confirm foreign units in snapshots are only ones the player can see.
 
+7. **Builders.** civ6-mcp's units read fills `valid_improvements` and `build_charges`;
+   with a builder inside your borders, check `improve_tile` offers what the game would
+   (`IMPROVEMENT_FARM` becomes `farm`) and that `remove_feature` on woods or rainforest
+   changes the tile and gives production. `remove_feature` is the only chop civ6-mcp has:
+   harvesting a resource (`HARVEST_RESOURCE`) is not wired.
+8. **Policies and governments.** `get_policies` and `set_policies` are verified. Still to
+   check: `ENDTURN_BLOCKING_FILL_CIVIC_SLOT` and `ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE`
+   both arrive as `policy_needed` blockers; `available_governments` (civ6-mcp's
+   `build_available_governments_query`, which reads `GameInfo.Government_SlotCounts`)
+   runs on the base game; `change_government` switches and re-fills slots; and naming
+   the current government (`consider_government_change`, `SetGovernmentChangeConsidered`)
+   clears the consider blocker. `LiveSource.end_turn` still auto-fills empty slots as a
+   fallback when a slot blocker stands that no policy action could clear.
+
 Write what you find back into this file.

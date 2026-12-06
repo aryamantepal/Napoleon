@@ -146,6 +146,10 @@ function describe(a) {
     case "move_unit": return `move unit ${a.unit_id} to (${a.to.q}, ${a.to.r})`;
     case "unit_command": return `${a.command.replace("_", " ")} with unit ${a.unit_id}`;
     case "set_production": return `city ${a.city_id} builds ${a.item}`;
+    case "improve_tile": return `unit ${a.unit_id} builds a ${a.improvement}`;
+    case "remove_feature": return `unit ${a.unit_id} clears its tile`;
+    case "set_policy": return `slot ${a.slot} gets ${a.policy}`;
+    case "set_government": return `government ${a.government}`;
     case "set_research": return `research ${a.tech}`;
     case "set_civic": return `civic ${a.civic}`;
     case "end_turn": return "end turn";
@@ -202,15 +206,17 @@ let series = "score";
 function drawMap(f, state) {
   const svg = $("map");
   svg.replaceChildren();
-  for (const [q, r, terrain, own, visible] of f.tiles) {
+  for (const [q, r, terrain, own, visible, feature, improvement] of f.tiles) {
     const [x, y] = px(q, r);
     const g = el("polygon", {
       points: hexPoints(x, y), fill: terrainColor(terrain),
       stroke: own === null ? css("--line") : owner(own), "stroke-width": own === null ? 0.5 : 1.6,
       opacity: visible ? 1 : 0.45,
     });
-    g.appendChild(el("title", {}, `(${q}, ${r}) ${terrain}${own === null ? "" : `, owner ${own}`}`));
+    g.appendChild(el("title", {}, `(${q}, ${r}) ${terrain}${feature ? ", " + feature : ""}${improvement ? ", " + improvement : ""}${own === null ? "" : `, owner ${own}`}`));
     svg.appendChild(g);
+    if (improvement) svg.appendChild(el("circle", { cx: x + 6, cy: y - 6, r: 2.2, fill: css("--text"), opacity: visible ? 0.9 : 0.4 }));
+    else if (feature) svg.appendChild(el("circle", { cx: x + 6, cy: y - 6, r: 2.2, fill: "none", stroke: css("--text"), "stroke-width": 1, opacity: visible ? 0.9 : 0.4 }));
   }
   for (const c of state.cities) {
     const [x, y] = px(c.q, c.r);
@@ -392,7 +398,7 @@ for (const [k, v] of chips) {
   c.appendChild(html("b", "", v));
   $("chips").appendChild(c);
 }
-$("legend").innerHTML = `<span><i class="sw" style="background:${css("--p0")}"></i>you</span><span><i class="sw" style="background:${css("--p1")}"></i>rival</span><span><i class="sw" style="background:${css("--p63")}"></i>barbarians</span><span><i class="sw" style="background:${css("--hl")}"></i>selected step</span><span>squares are cities, circles units, faded tiles under fog. Click a step to see the map after it.</span>`;
+$("legend").innerHTML = `<span><i class="sw" style="background:${css("--p0")}"></i>you</span><span><i class="sw" style="background:${css("--p1")}"></i>rival</span><span><i class="sw" style="background:${css("--p63")}"></i>barbarians</span><span><i class="sw" style="background:${css("--hl")}"></i>selected step</span><span>squares are cities, circles units (B is a builder), a filled dot on a tile is an improvement and a ring a feature, faded tiles under fog. Click a step to see the map after it.</span>`;
 $("slider").max = Math.max(0, frames.length - 1);
 $("slider").addEventListener("input", (e) => go(+e.target.value));
 $("prev").addEventListener("click", () => go(cur - 1));

@@ -21,9 +21,32 @@ CIVICS = [("Code of Laws", "CIVIC_CODE_OF_LAWS", 20)]
 PRODUCTION = [
     ("UNIT", "UNIT_WARRIOR", 40),
     ("UNIT", "UNIT_SETTLER", 80),
+    ("UNIT", "UNIT_BUILDER", 50),
     ("BUILDING", "BUILDING_MONUMENT", 60),
     ("DISTRICT", "DISTRICT_CAMPUS", 54),
 ]
+
+
+# Policies by slot type; the government changes at GOVERNMENT_TURN.
+POLICIES = [
+    ("POLICY_DISCIPLINE", "Discipline", "SLOT_MILITARY"),
+    ("POLICY_URBAN_PLANNING", "Urban Planning", "SLOT_ECONOMIC"),
+    ("POLICY_GOD_KING", "God King", "SLOT_ECONOMIC"),
+]
+GOVERNMENTS = {
+    "GOVERNMENT_CHIEFDOM": ("Chiefdom", ["SLOT_ECONOMIC", "SLOT_MILITARY"]),
+    "GOVERNMENT_OLIGARCHY": ("Oligarchy", ["SLOT_ECONOMIC", "SLOT_ECONOMIC", "SLOT_MILITARY"]),
+}
+GOVERNMENT_TURN = 6
+BUILDER_CHARGES = 3
+
+
+def _feature(x: int, y: int) -> str | None:
+    """Forests on some flat land, never on the start tile."""
+    if (x, y) == START:
+        return None
+    flat = _terrain(x, y) in ("TERRAIN_GRASS", "TERRAIN_PLAINS")
+    return "FEATURE_FOREST" if flat and (x * 5 + y * 2) % 9 == 0 else None
 
 
 def _terrain(x: int, y: int) -> str:
@@ -62,6 +85,8 @@ class ScriptedSource:
                 health=100,
                 max_health=100,
                 combat_strength=0,
+                build_charges=0,
+                valid_improvements=[],
             ),
             65538: NS(
                 unit_id=65538,
@@ -75,12 +100,20 @@ class ScriptedSource:
                 health=100,
                 max_health=100,
                 combat_strength=20,
+                build_charges=0,
+                valid_improvements=[],
             ),
         }
         self.cities: dict[int, NS] = {}
         self.research: str | None = None
         self.civic: str | None = None
         self.orders: set[int] = set()
+        self.improved: dict[tuple[int, int], str] = {}
+        self.cleared: set[tuple[int, int]] = set()
+        self.government = "GOVERNMENT_CHIEFDOM"
+        self.slots: list[str | None] = [None, None]
+        self.considered = False
+        self._next_unit = 3
         return f"Loaded {save_name}"
 
     # Reads -----------------------------------------------------------------------
@@ -106,7 +139,25 @@ class ScriptedSource:
         )
 
     async def get_units(self) -> list[NS]:
+        for u in self.units.values():
+            if u.unit_type == "UNIT_BUILDER":
+                u.valid_improvements = self._valid_improvements(u)
         return list(self.units.values())
+
+    def _feature_at(self, x: int, y: int) -> str | None:
+        return None if (x, y) in self.cleared else _feature(x, y)
+
+    def _valid_improvements(self, u: NS) -> list[str]:
+        if u.moves_remaining <= 0 or self._owner(u.x, u.y) != PLAYER:
+            return []
+        if (u.x, u.y) in self.improved or self._feature_at(u.x, u.y):
+            return []
+        if any((c.x, c.y) == (u.x, u.y) for c in self.cities.values()):
+            return []
+        terrain = _terrain(u.x, u.y)
+        if terrain.endswith("HILLS"):
+            return ["IMPROVEMENT_MINE"]
+        return [] if "MOUNTAIN" in terrain or "OCEAN" in terrain else ["IMPROVEMENT_FARM"]
 
     async def get_cities(self) -> tuple[list[NS], list[str]]:
         return list(self.cities.values()), []
@@ -158,12 +209,12 @@ class ScriptedSource:
                         x=x,
                         y=y,
                         terrain=_terrain(x, y),
-                        feature=None,
+                        feature=self._feature_at(x, y),
                         resource=None,
                         is_hills=_terrain(x, y).endswith("HILLS"),
                         is_river=x == 9,
                         is_coastal=False,
-                        improvement=None,
+                        improvement=self.improved.get((x, y)),
                         owner_id=self._owner(x, y),
                         visibility="visible",
                         units=units,
@@ -187,8 +238,50 @@ class ScriptedSource:
             out.append(("ENDTURN_BLOCKING_RESEARCH", "Choose research"))
         if self.cities and self.civic is None:
             out.append(("ENDTURN_BLOCKING_CIVIC", "Choose a civic"))
+        if self.cities and any(self._fits(i) for i, p in enumerate(self.slots) if p is None):
+            out.append(("ENDTURN_BLOCKING_FILL_CIVIC_SLOT", "Fill Policy Slot"))
+        if self.cities and self.turn >= GOVERNMENT_TURN and not self.considered:
+            out.append(
+                ("ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE", "Consider Changing Governments")
+            )
         if self.turn == 3:
             out.append(("ENDTURN_BLOCKING_PANTHEON", "Choose a pantheon"))
+        return out
+
+    def _slot_types(self) -> list[str]:
+        return GOVERNMENTS[self.government][1]
+
+    def _fits(self, slot: int) -> list[tuple[str, str, str]]:
+        kind = self._slot_types()[slot]
+        return [p for p in POLICIES if p[0] not in self.slots and kind in (p[2], "SLOT_WILDCARD")]
+
+    async def get_policies(self) -> NS:
+        name, kinds = GOVERNMENTS[self.government]
+        slots = [
+            NS(
+                slot_index=i,
+                slot_type=k,
+                current_policy=self.slots[i],
+                current_policy_name=self.slots[i],
+            )
+            for i, k in enumerate(kinds)
+        ]
+        avail = {p for i in range(len(kinds)) for p in self._fits(i)}
+        return NS(
+            government_name=name,
+            government_type=self.government,
+            slots=slots,
+            available_policies=[
+                NS(policy_type=t, name=n, description="", slot_type=k)
+                for t, n, k in POLICIES
+                if (t, n, k) in avail
+            ],
+        )
+
+    async def available_governments(self) -> list[tuple[str, bool]]:
+        out = [("GOVERNMENT_CHIEFDOM", self.government == "GOVERNMENT_CHIEFDOM")]
+        if self.turn >= GOVERNMENT_TURN:
+            out.append(("GOVERNMENT_OLIGARCHY", self.government == "GOVERNMENT_OLIGARCHY"))
         return out
 
     async def ready_unit_ids(self) -> list[int]:
@@ -275,6 +368,59 @@ class ScriptedSource:
         self.research = tech_name
         return f"RESEARCHING|{tech_name}"
 
+    async def improve_tile(self, unit_index: int, improvement_name: str) -> str:
+        self.calls.append(("improve_tile", unit_index, improvement_name))
+        u = self._by_index(unit_index)
+        if u is None or improvement_name not in self._valid_improvements(u):
+            return f"Error: CANNOT_IMPROVE|{improvement_name} cannot be built here"
+        self.improved[(u.x, u.y)] = improvement_name
+        self._spend(u)
+        return f"OK:IMPROVING|{improvement_name}|{u.x},{u.y}"
+
+    async def remove_feature(self, unit_index: int) -> str:
+        self.calls.append(("remove_feature", unit_index))
+        u = self._by_index(unit_index)
+        if u is None or u.unit_type != "UNIT_BUILDER" or u.moves_remaining <= 0:
+            return "Error: NO_MOVES|Builder has no moves remaining this turn"
+        if not self._feature_at(u.x, u.y):
+            return f"Error: NO_FEATURE|No feature on tile ({u.x},{u.y}) to remove"
+        self.cleared.add((u.x, u.y))
+        self._spend(u)
+        return f"OK:REMOVING_FEATURE|FEATURE_FOREST at {u.x},{u.y}"
+
+    def _spend(self, u: NS) -> None:
+        u.build_charges -= 1
+        u.moves_remaining = 0
+        if u.build_charges <= 0:
+            del self.units[u.unit_id]
+
+    async def set_policies(self, assignments: dict[int, str]) -> str:
+        self.calls.append(("set_policies", dict(assignments)))
+        for slot, policy in assignments.items():
+            if slot >= len(self.slots):
+                return f"Error: ERR:CANNOT_SLOT|no slot {slot}"
+            if not any(p[0] == policy and p in self._fits(slot) for p in POLICIES):
+                return f"Error: ERR:CANNOT_SLOT|{policy} rejected for slot {slot}"
+        for slot, policy in assignments.items():
+            self.slots[slot] = policy
+        return "OK:POLICIES_SET"
+
+    async def change_government(self, government_type: str) -> str:
+        self.calls.append(("change_government", government_type))
+        if government_type not in GOVERNMENTS or government_type == self.government:
+            return f"Error: ERR:GOV_LOCKED|{government_type}"
+        if government_type == "GOVERNMENT_OLIGARCHY" and self.turn < GOVERNMENT_TURN:
+            return f"Error: ERR:GOV_LOCKED|{government_type} is not unlocked"
+        self.government = government_type
+        self.slots = [None] * len(GOVERNMENTS[government_type][1])
+        self.considered = True
+        return f"OK:GOVERNMENT_CHANGED|{government_type}"
+
+    async def consider_government_change(self) -> str:
+        self.calls.append(("consider_government_change",))
+        self.considered = True
+        return "OK:GOVERNMENT_CHANGE_CONSIDERED"
+
     async def set_civic(self, civic_name: str) -> str:
         self.calls.append(("set_civic", civic_name))
         self.civic = civic_name
@@ -285,11 +431,37 @@ class ScriptedSource:
         hard = [b for b in await self.end_turn_blockers() if b[0] != "ENDTURN_BLOCKING_PANTHEON"]
         if hard:
             return "Error: cannot end turn: " + "; ".join(m for _, m in hard)
+        for c in self.cities.values():
+            if c.currently_building == "UNIT_BUILDER":
+                self.give_builder(c.x, c.y)
+                c.currently_building = "NONE"
         self.turn += 1
         self.orders.clear()
         for u in self.units.values():
             u.moves_remaining = u.max_moves
         return f"Turn {self.turn - 1} ended. Now turn {self.turn}."
+
+    def give_builder(self, x: int, y: int) -> NS:
+        """Add a builder with full charges at plot (x, y)."""
+        uid = 65536 + self._next_unit
+        builder = NS(
+            unit_id=uid,
+            unit_index=self._next_unit,
+            name="Builder",
+            unit_type="UNIT_BUILDER",
+            x=x,
+            y=y,
+            moves_remaining=2.0,
+            max_moves=2.0,
+            health=100,
+            max_health=100,
+            combat_strength=0,
+            build_charges=BUILDER_CHARGES,
+            valid_improvements=[],
+        )
+        self.units[uid] = builder
+        self._next_unit += 1
+        return builder
 
     # Helpers ---------------------------------------------------------------------
 

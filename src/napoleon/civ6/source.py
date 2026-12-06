@@ -4,8 +4,9 @@ The read and action methods have the names and arguments of civ6-mcp's ``GameSta
 so a ``GameState`` covers most of this as is. Results are civ6-mcp's dataclasses, read
 by attribute, so the tests can stand in plain objects with the same fields.
 
-Two methods are not on ``GameState``: ``end_turn_blockers`` and ``ready_unit_ids``.
-``napoleon.civ6.live`` adds them with small Lua queries.
+Four methods are not on ``GameState``: ``end_turn_blockers``, ``ready_unit_ids``,
+``available_governments`` and ``consider_government_change``. ``napoleon.civ6.live`` adds
+them with small Lua queries (the last two reuse civ6-mcp's own Lua).
 
 Action methods return civ6-mcp's result text. Text starting ``Error``, ``ERR`` or
 ``FAILED`` means the game refused the action. ``end_turn`` reports a turn that did not
@@ -27,6 +28,9 @@ class Civ6Source(Protocol):
     async def get_map_area(self, center_x: int, center_y: int, radius: int = 2) -> list[Any]: ...
     async def list_city_production(self, city_id: int) -> list[Any]: ...
     async def check_game_over(self) -> Any | None: ...
+    async def get_policies(self) -> Any:
+        """Government status: ``government_type``, ``slots`` and ``available_policies``."""
+        ...
 
     # Reads Napoleon adds -------------------------------------------------------------
     async def end_turn_blockers(self) -> list[tuple[str, str]]:
@@ -35,6 +39,14 @@ class Civ6Source(Protocol):
 
     async def ready_unit_ids(self) -> list[int]:
         """Composite ids of the player's units that still want orders this turn."""
+        ...
+
+    async def available_governments(self) -> list[tuple[str, bool]]:
+        """``(GOVERNMENT_*, is_current)`` for every unlocked government."""
+        ...
+
+    async def consider_government_change(self) -> str:
+        """Dismiss ``ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE`` without changing."""
         ...
 
     # Actions (civ6-mcp GameState) ----------------------------------------------------
@@ -47,6 +59,10 @@ class Civ6Source(Protocol):
     async def set_city_production(self, city_id: int, item_type: str, item_name: str) -> str: ...
     async def set_research(self, tech_name: str) -> str: ...
     async def set_civic(self, civic_name: str) -> str: ...
+    async def improve_tile(self, unit_index: int, improvement_name: str) -> str: ...
+    async def remove_feature(self, unit_index: int) -> str: ...
+    async def set_policies(self, assignments: dict[int, str]) -> str: ...
+    async def change_government(self, government_type: str) -> str: ...
     async def end_turn(self) -> str: ...
 
 
@@ -57,6 +73,7 @@ REFUSALS = (
     "End turn blocked",
     "End turn requested (turn is still",
     "RUN ABORTED",
+    "Cannot end turn",
 )
 
 

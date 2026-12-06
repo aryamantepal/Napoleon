@@ -21,8 +21,8 @@ Lookup tools (they never change the game; each call uses one lookup):
 - inspect_unit {"unit_id": int}: one unit in detail, with its legal actions
 - inspect_city {"city_id": int}: one city in detail, with what it can build
 - list_options {"type": str?, "unit_id": int?, "city_id": int?}: legal actions, optionally
-  filtered by action type (move_unit, unit_command, set_production, set_research, set_civic,
-  end_turn) or by unit or city
+  filtered by action type (move_unit, unit_command, set_production, improve_tile, remove_feature,
+  set_policy, set_government, set_research, set_civic, end_turn) or by unit or city
 - find_city_sites {"unit_id": int?}: known tiles where a city could go, nearest first
 - threats {}: foreign units near your cities and units
 """
@@ -74,6 +74,8 @@ class SnapshotTools:
             return f"({coord.q},{coord.r}) is unknown: not revealed yet."
         bits = [tile.terrain]
         bits += [x for x in (tile.feature, tile.resource) if x]
+        if tile.improvement:
+            bits.append(f"improved with {tile.improvement}")
         if tile.river:
             bits.append("river")
         bits.append("owner " + (str(tile.owner) if tile.owner is not None else "none"))
@@ -100,6 +102,7 @@ class SnapshotTools:
             f"{unit.type} {unit.id}, player {unit.owner}, at ({unit.coord.q},{unit.coord.r}), "
             f"hp {unit.hp}, moves {unit.moves_left}/{unit.max_moves}"
             + (", fortified" if unit.fortified else "")
+            + (f", charges {unit.charges}" if unit.type == "builder" else "")
         ]
         if unit.owner == self.me:
             acts = [a for a in self.snap.legal_actions if getattr(a, "unit_id", None) == uid]
