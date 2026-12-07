@@ -42,29 +42,161 @@ BASE_GAME_PRELUDE = (
     "return {GetCurrentEra = function() return era end, GetPlayerCurrentScore = zero, "
     "GetPlayerDarkAgeThreshold = zero, GetPlayerGoldenAgeThreshold = zero} end "
 )
-# Expansion-only methods and what a guarded call returns when the method is missing.
+# Methods that are nil in some Lua states, and what a guarded call returns when the
+# method is missing. Some are expansion-only (Player:GetFavor, City:GetCulturalIdentity).
+# Some are missing from the GameCore state that execute_read uses: there
+# UnitManager.CanStartOperation is nil, so civ6-mcp's post-turn units query failed on
+# every turn a ranged unit had an enemy in range beyond distance 1. An operation the
+# engine cannot confirm counts as not startable. Method calls (``o:M(...)``) and dot
+# calls (``o.M(...)``) are both guarded.
 EXPANSION_METHODS = {
     "GetFavor": "0",
     "GetCulturalIdentity": "nil",
     "GetGrievancesAgainst": "0",
+    "CanStartOperation": "false",
 }
+# __napCall guards a method call, __napDot a call without self. Both pass every argument
+# and every return value through when the method exists.
 CALL_PRELUDE = (
     "local function __napCall(o, m, d, ...) "
     "local f = o[m] if f then return f(o, ...) end return d end "
+    "local function __napDot(o, m, d, ...) "
+    "local f = o and o[m] if f then return f(...) end return d end "
 )
-_EXPANSION_CALL = re.compile(r"\b(\w+):(" + "|".join(EXPANSION_METHODS) + r")\((\)?)")
+_GUARDED_CALL = re.compile(r"([:.])(" + "|".join(EXPANSION_METHODS) + r")[ \t]*\(")
+_NO_ARGS = re.compile(r"\s*\)")
+_LONG_OPEN = re.compile(r"\[(=*)\[")
+_LUA_KEYWORDS = frozenset(
+    re.findall(
+        r"\w+",
+        "and break do else elseif end false for function goto if in local nil not or "
+        "repeat return then true until while",
+    )
+)
 
 
-def _guard(m: re.Match) -> str:
-    obj, method, closed = m[1], m[2], m[3]
-    head = f'__napCall({obj}, "{method}", {EXPANSION_METHODS[method]}'
-    return head + ")" if closed else head + ", "
+def _mask_lua(code: str) -> str:
+    """The code with string literals and comments blanked, same length, newlines kept.
+
+    Searching the mask finds only real calls. Indexes into it fit the original.
+    """
+    out = list(code)
+    n = len(code)
+    i = 0
+    while i < n:
+        c = code[i]
+        if c == "-" and code.startswith("--", i):
+            m = _LONG_OPEN.match(code, i + 2)
+            end = _long_end(code, m) if m else code.find("\n", i)
+            end = n if end < 0 else end
+        elif c == "[" and (m := _LONG_OPEN.match(code, i)):
+            end = _long_end(code, m)
+        elif c in "\"'":
+            end = i + 1
+            while end < n and code[end] not in (c, "\n"):
+                end += 2 if code[end] == "\\" else 1
+            end = min(end + 1, n)
+        else:
+            i += 1
+            continue
+        for k in range(i, end):
+            if code[k] != "\n":
+                out[k] = " "
+        i = max(end, i + 1)
+    return "".join(out)
+
+
+def _long_end(code: str, opener: re.Match) -> int:
+    """The index just past the ``]=*]`` that closes a long bracket, or the end of the code."""
+    close = "]" + opener[1] + "]"
+    at = code.find(close, opener.end())
+    return len(code) if at < 0 else at + len(close)
+
+
+def _open_of(s: str, close_at: int) -> int:
+    """The index of the bracket that opens the group closing at ``close_at``, or -1."""
+    depth = 0
+    for k in range(close_at, -1, -1):
+        if s[k] in ")]}":
+            depth += 1
+        elif s[k] in "([{":
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def _receiver_start(s: str, end: int) -> int:
+    """Where the receiver of the call at ``s[end]`` (a ``:`` or ``.``) starts, or -1.
+
+    Walks back over names, dots, colons and balanced ``()``/``[]`` groups, so
+    ``Players[me]``, ``a.b`` and ``p:GetDiplomacy()`` are each one receiver.
+    """
+    pos = end
+    while True:
+        c = s[pos - 1] if pos else ""
+        if c in (")", "]"):
+            pos = _open_of(s, pos - 1)
+            if pos < 0:
+                return -1
+            before = s[pos - 1] if pos else ""
+            if s[pos] == "(" and not (before.isalnum() or before in "_)]"):
+                return pos  # a parenthesised expression, not a call
+            if before.isalnum() or before == "_":
+                j = pos
+                while j and (s[j - 1].isalnum() or s[j - 1] == "_"):
+                    j -= 1
+                if s[j:pos] in _LUA_KEYWORDS:
+                    return pos
+        elif c.isalnum() or c == "_":
+            j = pos
+            while j and (s[j - 1].isalnum() or s[j - 1] == "_"):
+                j -= 1
+            if s[j:pos] in _LUA_KEYWORDS or s[j].isdigit():
+                return -1
+            pos = j
+            if pos and s[pos - 1] in ".:" and not s.startswith("..", pos - 2):
+                pos -= 1
+            else:
+                return pos
+        else:
+            return -1
+
+
+def _guard_calls(code: str) -> str:
+    """Rewrite each guarded call to ``__napCall``/``__napDot``, one line stays one line."""
+    searched = 0
+    while True:
+        masked = _mask_lua(code)
+        m = _GUARDED_CALL.search(masked, searched)
+        while m and ((start := _receiver_start(masked, m.start())) < 0 or _defines(masked, start)):
+            m = _GUARDED_CALL.search(masked, m.end())
+        if not m:
+            return code
+        sep, method = m[1], m[2]
+        helper = "__napCall" if sep == ":" else "__napDot"
+        head = f'{helper}({code[start : m.start()]}, "{method}", {EXPANSION_METHODS[method]}'
+        # Read from the code: the mask blanks strings. The ``)`` and any newline before it
+        # stay where they are.
+        if not _NO_ARGS.match(code, m.end()):
+            head += ", "
+        if start and (code[start - 1].isalnum() or code[start - 1] == "_"):
+            head = " " + head  # ``return(p):GetFavor()``
+        code = code[:start] + head + code[m.end() :]
+        searched = start
+
+
+def _defines(s: str, start: int) -> bool:
+    """Whether the name at ``s[start]`` follows ``function``: a definition, not a call."""
+    head = s[:start].rstrip()
+    before = head[-9:-8]
+    return head.endswith("function") and not (before.isalnum() or before == "_")
 
 
 def base_game_lua(code: str) -> str:
     """Make civ6-mcp's Lua run on the base game, without the expansions."""
     prelude = ""
-    guarded = _EXPANSION_CALL.sub(_guard, code)
+    guarded = _guard_calls(code)
     if guarded != code:
         prelude += CALL_PRELUDE
     if "Game.GetEras()" in guarded:
