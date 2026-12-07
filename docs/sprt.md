@@ -9,9 +9,10 @@ what the numbers mean, and what the gate accepts.
 A **probe** is an agent plus `napoleon run` flags, such as `direct+turn_log` =
 `--agent direct --turn-log` (the list is `PROBES` in `napoleon/probes.py`). The `engine` probe
 is not an agent; see engine changes below. Its
-**fingerprint** is a hash of everything the agent does on four fixed 60-turn fake games
-(default seeds 0 and 1, bad_opening, skirmish). That covers every prompt it sends, every action
-and reasoning it returns, every result and the final snapshot. LLM agents talk to
+**fingerprint** is a hash of everything the agent does on four fixed fake games (default seeds
+0 and 1, bad_opening, skirmish), 60 turns each unless the probe sets its own. That covers
+every prompt it sends, every action and reasoning it returns, every result and the final
+snapshot. LLM agents talk to
 `ProbeClient`, a deterministic stand-in model. It ends the turn when it can and otherwise tries
 each legal action once. So a fingerprint needs no model server, and it moves exactly when an
 agent's prompts or its handling of replies move. For an LLM agent a different prompt is
@@ -23,7 +24,13 @@ run `napoleon fingerprint --write`.
 
 Probe games are evidence, not proof. A change that only shows in situations the four games
 never reach will not move a fingerprint. The games are 60 turns because 8- to 40-turn games
-missed a real change: a different building order first matters after turn 40.
+missed a real change. Greedy's probe plays 90 turns (`Probe.turns`, recorded in the lock),
+because it builds builders and districts first and its other buildings start after turn 60.
+At 90 turns a change to the order it actually builds in (reversing it, or swapping granary and
+monument) changes the fingerprint; at 60 it did not. Swaps among the buildings that follow a
+district (library, market) change no behaviour, so no length shows them. A probe gets its own
+length only when the default misses a change in that agent. The `engine` probe keeps 60 turns,
+so its fingerprint does not move.
 
 ## Running a test
 

@@ -1,0 +1,102 @@
+{
+  "format": "napoleon-sprt",
+  "version": 1,
+  "created_at": "2026-12-06T23:16:20.503437+00:00",
+  "commit": "75865f699e6f77ace00ed1690594882431e41553",
+  "dirty": false,
+  "new": {
+    "probe": "greedy",
+    "agent": "greedy",
+    "args": [],
+    "fingerprint": "0d71d33e17f776a8",
+    "ref": null,
+    "commit": null
+  },
+  "base": {
+    "probe": "greedy",
+    "agent": "greedy",
+    "args": [],
+    "fingerprint": "07f6aa2f9521b1df",
+    "ref": "origin/main",
+    "commit": "34e2124ef8f28833fb166ffeee09e76622e72e83"
+  },
+  "model": {},
+  "games": {
+    "scenarios": [
+      "default",
+      "bad_opening"
+    ],
+    "seed": 0,
+    "turns": 20,
+    "max_steps": 100
+  },
+  "test": {
+    "kind": "non-regression",
+    "elo0": -200.0,
+    "elo1": 0.0,
+    "alpha": 0.1,
+    "beta": 0.1,
+    "lower": -2.197224577336219,
+    "upper": 2.1972245773362196,
+    "max_games": 100
+  },
+  "results": [
+    {
+      "game": 1,
+      "scenario": "default",
+      "seed": 0,
+      "base_score": 21,
+      "new_score": 21,
+      "outcome": "draw",
+      "llr": 0.727087,
+      "base_ended": "done",
+      "new_ended": "done"
+    },
+    {
+      "game": 2,
+      "scenario": "bad_opening",
+      "seed": 0,
+      "base_score": 12,
+      "new_score": 12,
+      "outcome": "draw",
+      "llr": 1.45931,
+      "base_ended": "done",
+      "new_ended": "done"
+    },
+    {
+      "game": 3,
+      "scenario": "default",
+      "seed": 1,
+      "base_score": 16,
+      "new_score": 16,
+      "outcome": "draw",
+      "llr": 2.19182,
+      "base_ended": "done",
+      "new_ended": "done"
+    },
+    {
+      "game": 4,
+      "scenario": "bad_opening",
+      "seed": 1,
+      "base_score": 14,
+      "new_score": 14,
+      "outcome": "draw",
+      "llr": 2.924447,
+      "base_ended": "done",
+      "new_ended": "done"
+    }
+  ],
+  "summary": {
+    "games": 4,
+    "wins": 0,
+    "draws": 4,
+    "losses": 0,
+    "llr": 2.924447,
+    "decision": "H1",
+    "finished": true,
+    "elo": 0.0,
+    "elo_low": 0.0,
+    "elo_high": 0.0,
+    "los": 0.5
+  }
+}
