@@ -83,6 +83,62 @@ To dry-run the same code path without the game:
 napoleon run --backend civ6-scripted --agent greedy --turns 15
 ```
 
+## Live runs
+
+Two commands cover HANDOFF's plan steps 1 and 2. Both use CivBench's settings: Prince, Pangaea,
+Standard size, Quick speed, turn limit 330. You set the game up, so the settings are yours to
+get right and the script only checks them.
+
+1. Open Civ VI, start a new game on those settings, and let it reach turn 1.
+2. From the checkout, run one of:
+
+   ```
+   scripts/live-run.sh greedy    # step 1: runs/baseline/greedy-<UTC time>.log and .jsonl
+   scripts/live-run.sh mastaba   # step 2: runs/mastaba/mastaba-<UTC time>.log and .jsonl, qwen3:8b
+   ```
+
+`--dry-run` does the checks that need no game, prints the header and the exact command, and
+stops (it does not connect to the game). Any other flag goes on to `napoleon run`, so
+`scripts/live-run.sh greedy --seed 1` works; the script sets `--agent`, `--backend`, `--attach`,
+`--turns` and `--out` itself and refuses a command that changes the agent or the run file. Both use `--seed 0` by default. The seed is
+recorded but cannot change an open game.
+
+Before it starts, the script stops with a message if:
+
+- the venv python is missing or `civ_mcp` does not import;
+- tracked files are modified, or untracked files sit under `src/`, which the run would import
+  (`--allow-dirty` runs anyway and records them in the header);
+- Civ VI is not running (process `Civ6_Exe`) or the tuner port is closed;
+- another process may hold the one tuner connection: a live `napoleon run`, a civ6-mcp MCP
+  server, FireTuner, or anything else with a TCP connection to the port. It lists the PIDs and
+  never kills anything;
+- civ6-mcp cannot attach and read from the game;
+- the game differs from the settings above (`--allow-mismatch` runs anyway and records which
+  checks differed). A read that fails prints `?` and is only a warning, because the reads have
+  not run on the base game yet. Attaching after turn 1 is also a warning.
+
+Mastaba also needs `qwen3:8b` pulled in Ollama, and waits while the shared GPU is busy: a model
+loaded in `ollama ps`, or a process matching `experiments.run`, `napoleon finetune` or `mlx_lm`.
+It prints what it waits on and polls every minute for up to 12 hours (`--poll-s` and
+`--wait-limit-min` change those); `--no-wait` exits instead. After a wait it checks Civ VI and
+the tuner again and reads the game's settings afresh, so the header describes the game as the
+run starts. Swap above 2 GB only warns, because swap lingers after the load that caused it.
+
+The `.log` starts with the run header, as `# `-prefixed JSON between two marker lines.
+`napoleon.civ6.preflight.parse_header(text)` reads it back. It holds the expected settings and
+the game's own values, the napoleon seed and the game's seeds, the full commit hash and whether
+it was dirty, the agent, model and Ollama digest (greedy has no model), the civ6-mcp version, the
+exact command and the start time. Napoleon's stdout and stderr follow, ending with a line that
+gives its exit status, also after Ctrl-C. `caffeinate -i` keeps the Mac awake. `napoleon.cli` runs from
+this checkout's `src`, so the commit in the header is the code that ran, worktree or not.
+
+Under the log, the `.jsonl` is napoleon's own run file, and `napoleon metrics` reads it.
+
+The game's difficulty, map script, map size and speed come from Lua that has not run on the
+base game. If the header shows `?` for one, the read failed: check `PROBE_LUA` in
+`napoleon.civ6.preflight` against the game and write what you find here. The map seed's key is
+a guess, so the header records every key tried under `seeds.probed`.
+
 ## Comparable runs: CivBench's Ground Control
 
 For results that line up with [CivBench's leaderboard](https://civ6-mcp.lwilko.com), use its
