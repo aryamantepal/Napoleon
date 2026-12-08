@@ -13,6 +13,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -65,8 +66,92 @@ class RunFooter(_Model):
     overhead_usage: Usage | None = None  # LLM use outside any step, such as a reflection
 
 
+class ContinueRecord(_Model):
+    """Appended when a run resumes into an existing file via ``--continue``."""
+
+    kind: Literal["continue"] = "continue"
+    continued_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+    commit: str | None = None
+    napoleon_version: str = __version__
+    agent: str
+    config: dict[str, Any] = Field(default_factory=dict)
+    cold_restart: bool = False
+    from_step: int = 0
+    turn: int | None = None
+
+
+class GapRecord(_Model):
+    """Marks turns that passed outside Napoleon between a stop/crash and ``--continue``."""
+
+    kind: Literal["gap"] = "gap"
+    from_turn: int
+    to_turn: int
+    recorded_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+
+Record = RunHeader | StepRecord | ContinueRecord | GapRecord | RunFooter
+
+
+@dataclass(frozen=True)
+class ResumeState:
+    """Where an existing run file left off, for ``--continue``."""
+
+    header: RunHeader
+    steps: list[StepRecord]
+    next_step: int
+    last_turn: int | None  # turn of the last StepRecord (drives full-snapshot-per-turn)
+    expected_turn: int | None  # turn the live game is expected to be at now
+    done: bool
+
+
 def snapshot_hash(snap: Snapshot) -> str:
     return hashlib.sha256(snap.model_dump_json().encode()).hexdigest()[:16]
+
+
+def inspect_resume(path: str | Path) -> ResumeState:
+    """Inspect ``path`` for continuation.
+
+    Raises ``FileNotFoundError`` if the file is missing, or ``ValueError`` if it has no
+    header or already finished with footer reason ``done``.
+    """
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"{p}: run file does not exist")
+    header: RunHeader | None = None
+    steps: list[StepRecord] = []
+    next_step = 0
+    last_turn: int | None = None
+    expected_turn: int | None = None
+    done = False
+    for rec in iter_records(p):
+        if isinstance(rec, RunHeader):
+            header = rec
+            done = False
+        elif isinstance(rec, StepRecord):
+            steps.append(rec)
+            next_step = max(next_step, rec.step + 1)
+            last_turn = rec.turn
+            expected_turn = rec.turn + 1 if rec.result.turn_ended else rec.turn
+            done = False
+        elif isinstance(rec, ContinueRecord):
+            done = False
+        elif isinstance(rec, GapRecord):
+            expected_turn = rec.to_turn
+        else:
+            expected_turn = rec.final_snapshot.turn
+            done = rec.reason == "done"
+    if header is None:
+        raise ValueError(f"{p}: no header line")
+    if done:
+        raise ValueError(f"{p}: run is already done (footer reason 'done')")
+    return ResumeState(
+        header=header,
+        steps=steps,
+        next_step=next_step,
+        last_turn=last_turn,
+        expected_turn=expected_turn,
+        done=done,
+    )
 
 
 class Recorder:
@@ -80,6 +165,38 @@ class Recorder:
         self._write(header)
         self._step = 0
         self._last_turn: int | None = None
+
+    @classmethod
+    def resume(
+        cls,
+        path: str | Path,
+        cont: ContinueRecord,
+        *,
+        gap: GapRecord | None = None,
+    ) -> Recorder:
+        """Open an existing unfinished run file for append and write a ``continue`` record."""
+        state = inspect_resume(path)
+        rec = cls.__new__(cls)
+        rec.path = Path(path)
+        rec.header = state.header
+        needs_newline = False
+        if rec.path.stat().st_size > 0:
+            with rec.path.open("rb") as rf:
+                rf.seek(-1, 2)
+                needs_newline = rf.read(1) != b"\n"
+        rec._fh = rec.path.open("a", encoding="utf-8")
+        if needs_newline:
+            rec._fh.write("\n")
+        rec._write(cont)
+        if gap is not None:
+            rec._write(gap)
+        rec._step = state.next_step
+        rec._last_turn = state.last_turn
+        return rec
+
+    @property
+    def steps(self) -> int:
+        return self._step
 
     def record(
         self,
@@ -143,6 +260,8 @@ class Run(_Model):
     header: RunHeader
     steps: list[StepRecord]
     footer: RunFooter | None = None
+    continues: list[ContinueRecord] = Field(default_factory=list)
+    gaps: list[GapRecord] = Field(default_factory=list)
 
     def turn_snapshots(self) -> list[Snapshot]:
         """The snapshot at the start of each turn, in order, plus the final one."""
@@ -152,10 +271,12 @@ class Run(_Model):
         return snaps
 
 
-def iter_records(path: str | Path) -> Iterator[RunHeader | StepRecord | RunFooter]:
-    kinds: dict[str, type[RunHeader] | type[StepRecord] | type[RunFooter]] = {
+def iter_records(path: str | Path) -> Iterator[Record]:
+    kinds: dict[str, type[Record]] = {
         "header": RunHeader,
         "step": StepRecord,
+        "continue": ContinueRecord,
+        "gap": GapRecord,
         "footer": RunFooter,
     }
     with Path(path).open(encoding="utf-8") as fh:
@@ -173,14 +294,22 @@ def load_run(path: str | Path) -> Run:
     """Read a run file. A run cut off before its footer still loads, with ``footer=None``."""
     header: RunHeader | None = None
     steps: list[StepRecord] = []
+    continues: list[ContinueRecord] = []
+    gaps: list[GapRecord] = []
     footer: RunFooter | None = None
     for rec in iter_records(path):
         if isinstance(rec, RunHeader):
             header = rec
         elif isinstance(rec, StepRecord):
             steps.append(rec)
+            footer = None
+        elif isinstance(rec, ContinueRecord):
+            continues.append(rec)
+            footer = None
+        elif isinstance(rec, GapRecord):
+            gaps.append(rec)
         else:
             footer = rec
     if header is None:
         raise ValueError(f"{path}: no header line")
-    return Run(header=header, steps=steps, footer=footer)
+    return Run(header=header, steps=steps, footer=footer, continues=continues, gaps=gaps)

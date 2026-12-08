@@ -103,20 +103,25 @@ def build_replay(run: Run) -> dict[str, Any]:
         for s in run.steps
     ]
     h = run.header
+    run_info: dict[str, Any] = {
+        "run_id": h.run_id,
+        "backend": h.backend,
+        "scenario": h.scenario,
+        "seed": h.seed,
+        "agent": h.agent,
+        "started_at": h.started_at,
+        "schema_version": h.schema_version,
+        "ended": run.footer.reason if run.footer else None,
+        "config": h.config,
+    }
+    if run.continues:
+        run_info["continues"] = len(run.continues)
+    if run.gaps:
+        run_info["gaps"] = [[g.from_turn, g.to_turn] for g in run.gaps]
     return {
         "format": FORMAT,
         "version": VERSION,
-        "run": {
-            "run_id": h.run_id,
-            "backend": h.backend,
-            "scenario": h.scenario,
-            "seed": h.seed,
-            "agent": h.agent,
-            "started_at": h.started_at,
-            "schema_version": h.schema_version,
-            "ended": run.footer.reason if run.footer else None,
-            "config": h.config,
-        },
+        "run": run_info,
         "totals": {
             "steps": m.steps,
             "failed_steps": m.failed_steps,

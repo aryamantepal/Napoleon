@@ -40,6 +40,9 @@ class CivEnv:
 
     def attach(self) -> Snapshot:
         """Start from a backend that is already running a game, without resetting it."""
+        attach = getattr(self.backend, "attach", None)
+        if attach is not None:
+            attach()
         self._ready = True
         self.steps = 0
         return self.backend.snapshot()
