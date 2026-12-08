@@ -11,6 +11,7 @@
 # napoleon's output to the same .log. Flags it does not know go to `napoleon run`.
 #
 #   --dry-run          do the checks that need no game, print the header and command, stop
+#   --continue FILE    resume an unfinished RUN.jsonl into the same file and its .log
 #   --allow-mismatch   run even if the game's settings differ (recorded in the header)
 #   --allow-dirty      run even if tracked files are modified (recorded in the header)
 #   --no-wait          mastaba: exit if the shared GPU is busy instead of waiting
@@ -21,7 +22,7 @@
 # never waits for the GPU. Play the checkpoint on the scripted stand-in first:
 # `pytest tests/test_rl_live.py`.
 #
-# The script sets --agent, --backend, --attach, --turns and --out itself.
+# The script sets --agent, --backend, --attach, --turns and --out (or --continue) itself.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -37,7 +38,7 @@ case "$agent" in
 esac
 shift
 
-pre_flags=() extra=() checkpoint=""
+pre_flags=() extra=() checkpoint="" continue_run=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run|--allow-mismatch|--allow-dirty|--no-wait) pre_flags+=("$1") ;;
@@ -49,6 +50,10 @@ while [ $# -gt 0 ]; do
     --checkpoint)
       if [ $# -lt 2 ]; then echo "live-run: --checkpoint needs a value" >&2; exit 2; fi
       checkpoint="$2"; extra+=("$1" "$2"); shift ;;
+    --continue=*) continue_run="${1#--continue=}" ;;
+    --continue)
+      if [ $# -lt 2 ]; then echo "live-run: --continue needs a value" >&2; exit 2; fi
+      continue_run="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) extra+=("$1") ;;
   esac
@@ -76,12 +81,30 @@ if ! "$py" -c "import civ_mcp" 2>/dev/null; then
   exit 1
 fi
 
-stem="$agent-$(date -u +%Y%m%dT%H%M%SZ)"
-log="$dir/$stem.log"
-out="$dir/$stem.jsonl"
+if [ -n "$continue_run" ] && [[ "$continue_run" != /* ]] && [ "$PWD" != "$root" ] && [ -f "$continue_run" ]; then
+  continue_run="$PWD/$continue_run"
+fi
 cd "$root"
+if [ -n "$continue_run" ]; then
+  if [ ! -f "$continue_run" ]; then
+    echo "live-run: run file not found: $continue_run" >&2; exit 2
+  fi
+  out="$continue_run"
+  base="${out##*/}"
+  if [[ "$base" == *.* && "$base" != .* ]]; then
+    log="${out%.*}.log"
+  else
+    log="$out.log"
+  fi
+  out_flags=(--continue "$out")
+else
+  stem="$agent-$(date -u +%Y%m%dT%H%M%SZ)"
+  log="$dir/$stem.log"
+  out="$dir/$stem.jsonl"
+  out_flags=(--out "$out")
+fi
 cmd=("$py" -m napoleon.cli run --backend civ6 --attach --agent "$agent" --turns 330
-     ${agent_flags[@]+"${agent_flags[@]}"} --out "$out" ${extra[@]+"${extra[@]}"})
+     ${agent_flags[@]+"${agent_flags[@]}"} "${out_flags[@]}" ${extra[@]+"${extra[@]}"})
 
 export PYTHONPATH="$root/src"
 "$py" -m napoleon.civ6.preflight --agent "$agent" --log "$log" --repo "$root" \

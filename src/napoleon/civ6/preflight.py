@@ -500,7 +500,7 @@ def make_header(
         "started_utc": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dry_run": dry_run,
         "command": command,
-        "run_file": str(run_args.out),
+        "run_file": str(run_args.continue_run or run_args.out),
         "agent": agent,
         "model": model,
         "model_digest": model_digest,
@@ -526,6 +526,8 @@ def make_header(
     }
     if checkpoint is not None:
         header["checkpoint"] = dict(checkpoint)
+    if run_args.continue_run is not None:
+        header["continue"] = True
     return header
 
 
@@ -768,6 +770,19 @@ def preflight(
             else:
                 ok(f"checkpoint {checkpoint['path']} loads (sha256 {checkpoint['sha256'][:12]})")
 
+    # --continue: verify the existing run file is unfinished before waiting or attaching.
+    resume = None
+    if run_args.continue_run is not None:
+        from napoleon.recording import inspect_resume
+
+        try:
+            resume = inspect_resume(run_args.continue_run)
+        except (OSError, ValueError) as exc:
+            fail(f"cannot continue {run_args.continue_run}: {exc}")
+        else:
+            at = f" (turn {resume.expected_turn})" if resume.expected_turn is not None else ""
+            ok(f"continuing {run_args.continue_run} from step {resume.next_step}{at}")
+
     # The game: attachable, and the settings.
     def report(evaluation: Evaluation) -> None:
         for check in evaluation.checks:
@@ -801,6 +816,15 @@ def preflight(
         if facts.known or not live:
             evaluation = evaluate(facts, opts.expected, napoleon_turns=run_args.turns)
             report(evaluation)
+        if resume is not None and resume.expected_turn is not None:
+            turn = _int(facts.turn)
+            if turn is not None and turn < resume.expected_turn:
+                fail(f"live game is at turn {turn}, before recorded turn {resume.expected_turn}")
+            elif turn is not None and turn > resume.expected_turn:
+                warn(
+                    f"live game is at turn {turn}, ahead of recorded turn "
+                    f"{resume.expected_turn} (a gap marker will be recorded)"
+                )
         return facts, evaluation
 
     facts, evaluation = read_settings()
@@ -895,8 +919,15 @@ def main(argv: Sequence[str] | None = None, system: System | None = None) -> int
         return 2
     if run_args.agent != args.agent:
         parser.error(f"the napoleon command runs --agent {run_args.agent}, not {args.agent}")
-    if Path(run_args.out).with_suffix(".log") != args.log:
-        parser.error(f"the run file {run_args.out} must sit beside the log {args.log}")
+    if (
+        run_args.continue_run is not None
+        and run_args.out is not None
+        and Path(run_args.out).resolve() != Path(run_args.continue_run).resolve()
+    ):
+        parser.error("--out and --continue must name the same file")
+    run_file = run_args.continue_run or run_args.out
+    if run_file is None or Path(run_file).with_suffix(".log") != args.log:
+        parser.error(f"the run file {run_file} must sit beside the log {args.log}")
     opts = Options(
         agent=args.agent,
         dry_run=args.dry_run,
@@ -923,8 +954,14 @@ def main(argv: Sequence[str] | None = None, system: System | None = None) -> int
         say("\npreflight failed: not starting the run.")
         return 1
     args.log.parent.mkdir(parents=True, exist_ok=True)
-    with args.log.open("x", encoding="utf-8") as fh:
-        fh.write(text)
+    if run_args.continue_run is not None:
+        with args.log.open("a", encoding="utf-8") as fh:
+            if args.log.stat().st_size > 0:
+                fh.write("\n")
+            fh.write(text)
+    else:
+        with args.log.open("x", encoding="utf-8") as fh:
+            fh.write(text)
     say(f"\nrun header written to {args.log}")
     return 0
 

@@ -641,3 +641,55 @@ def test_parse_command_reads_the_flags_napoleon_will_use():
     args = parse_command(command("mastaba"))
     assert args.agent == "mastaba" and args.model == "qwen3:8b" and args.turns == 330
     assert args.seed == 0 and args.port == 4318 and args.attach
+
+
+def test_preflight_continue_checks_run_file_turn_and_appends_to_existing_log(tmp_path: Path):
+    from napoleon.agents import GreedyAgent
+    from napoleon.env import CivEnv
+    from napoleon.fake import FakeCivGame
+    from napoleon.runner import run_game
+
+    log = tmp_path / "greedy-x.log"
+    run_file = tmp_path / "greedy-x.jsonl"
+    log.write_text("# earlier run\n", encoding="utf-8")
+
+    # An unfinished run file at turn > 1.
+    env = CivEnv(FakeCivGame(max_turns=20))
+    run_game(env, GreedyAgent(), run_file, backend="fake", seed=0, max_steps=20)
+    stopped_turn = env.observe().turn
+    assert stopped_turn > 1
+
+    cmd = [
+        "/v/bin/python",
+        "-m",
+        "napoleon.cli",
+        "run",
+        "--backend",
+        "civ6",
+        "--attach",
+        "--agent",
+        "greedy",
+        "--turns",
+        "330",
+        "--continue",
+        str(run_file),
+    ]
+    base = ["--agent", "greedy", "--log", str(log), "--repo", "/repo", "--"]
+
+    # Game turn behind the recorded run fails preflight.
+    behind = Machine()
+    behind.game = [ln for ln in GOOD_LINES if not ln.startswith("TURN|")] + ["TURN|1"]
+    assert main([*base, *cmd], behind.system()) == 1
+
+    # Game turn equal to recorded turn passes and appends the header to the existing log.
+    m = Machine()
+    m.game = [ln for ln in GOOD_LINES if not ln.startswith("TURN|")] + [f"TURN|{stopped_turn}"]
+    assert main([*base, *cmd], m.system()) == 0
+    text = log.read_text(encoding="utf-8")
+    assert text.startswith("# earlier run\n")
+    assert parse_header(text)["continue"] is True
+    assert parse_header(text)["run_file"] == str(run_file)
+
+    # A finished run file (footer reason == done) fails preflight.
+    run_game(env, GreedyAgent(), run_file, backend="fake", seed=0, continue_run=True)
+    assert main([*base, *cmd], m.system()) == 1
