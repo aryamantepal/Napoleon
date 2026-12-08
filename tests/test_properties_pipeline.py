@@ -522,14 +522,12 @@ def test_regression_pr36_greedy_never_settles_the_bad_opening_desert(seed):
 
 
 def test_regression_pr30_old_feature_version_checkpoints_are_refused(tmp_path):
-    from napoleon.rl import features as F
-
     path = tmp_path / "old.npz"
     Policy(hidden=0).save(path, {"kind": "ppo"})
     with np.load(path) as z:
         arrays = {k: z[k] for k in z.files}
     meta = json.loads(str(arrays["meta"]))
-    meta["feature_version"] = F.VERSION - 1
+    meta["feature_version"] = 1
     arrays["meta"] = np.array(json.dumps(meta))
     np.savez(path, **arrays)
     with pytest.raises(ValueError):

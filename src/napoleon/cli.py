@@ -291,6 +291,9 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--eval-every", type=int, default=64, help="episodes between evaluations")
     train.add_argument("--seed", type=int, default=0, help="initialisation and sampling seed")
     train.add_argument("--hidden", type=int, default=32, help="ppo: hidden units; 0 is linear")
+    train.add_argument(
+        "--features", type=int, choices=[2, 3], default=3, help="feature version (default 3)"
+    )
     train.add_argument("--lr", type=float, default=None)
     train.add_argument("--batch-episodes", type=int, default=16, help="ppo: games per update")
     train.add_argument("--out", type=Path, default=Path("models/ppo.npz"))
@@ -848,6 +851,7 @@ def _train(args: argparse.Namespace) -> int:
         seed=args.seed,
         cfg=cfg,
         alpha=args.lr or 0.003,
+        feature_version=args.features,
         log=lambda line: print(line, file=sys.stderr, flush=True),
     )
     meta = {

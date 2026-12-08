@@ -80,7 +80,7 @@ class RLAgent:
             return Decision(EndTurn(), "no legal actions")
         import numpy as np
 
-        phi, _ = step_features(snapshot)
+        phi, _ = step_features(snapshot, self.policy.version)
         _, p = segment_softmax(
             self.policy.logits(phi), np.array([0]), np.zeros(len(phi), dtype=int)
         )
