@@ -25,7 +25,7 @@ from pathlib import Path
 
 from napoleon.agents.base import Agent, Decision
 from napoleon.llm import LLMResponse, Message
-from napoleon.schema import EndTurn, Snapshot
+from napoleon.schema import EndTurn, SetProduction, SetResearch, Snapshot
 from napoleon.usage import Usage
 
 LOCK_PATH = Path("sprt/fingerprints.json")
@@ -156,7 +156,8 @@ class ProbeClient:
 
 
 class EnginePolicy:
-    """A fixed, seeded random legal policy: ends the turn half the time it may."""
+    """A fixed, seeded random legal policy: ends the turn half the time it may, keeps
+    in-progress production and research, and prefers districts when offered."""
 
     name = ENGINE
 
@@ -170,7 +171,17 @@ class EnginePolicy:
         legal = list(snapshot.legal_actions)
         if EndTurn() in legal and self._rng.random() < 0.5:
             return Decision(EndTurn())
-        return Decision(self._rng.choice(legal))
+        busy = {c.id for c in snapshot.cities if c.production is not None}
+        pool = [
+            a
+            for a in legal
+            if not (isinstance(a, SetProduction) and a.city_id in busy)
+            and not (isinstance(a, SetResearch) and snapshot.tech.current is not None)
+        ] or legal
+        districts = [a for a in pool if isinstance(a, SetProduction) and a.at is not None]
+        if districts:
+            return Decision(self._rng.choice(districts))
+        return Decision(self._rng.choice(pool))
 
 
 def probe_args(probe: Probe, workdir: Path) -> argparse.Namespace:
