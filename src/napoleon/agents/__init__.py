@@ -11,6 +11,7 @@ from napoleon.agents.random_agent import RandomAgent
 from napoleon.agents.react import ReActAgent
 from napoleon.agents.reflexion import ReflexionAgent
 from napoleon.agents.rl import RLAgent
+from napoleon.agents.turnplan import TurnPlanPolicy
 from napoleon.agents.voyager import VoyagerAgent
 
 AGENTS: dict[str, Callable[..., Agent]] = {
@@ -22,11 +23,14 @@ AGENTS: dict[str, Callable[..., Agent]] = {
     "voyager": VoyagerAgent,
     "continual": ContinualAgent,
     "mastaba": MastabaAgent,
+    "turnplan": TurnPlanPolicy,
     "rl": RLAgent,
 }
 
 # Agents built around an LLM client; the rest take no arguments.
-LLM_AGENTS = frozenset({"direct", "react", "reflexion", "voyager", "continual", "mastaba"})
+LLM_AGENTS = frozenset(
+    {"direct", "react", "reflexion", "voyager", "continual", "mastaba", "turnplan"}
+)
 
 __all__ = [
     "AGENTS",
@@ -40,6 +44,7 @@ __all__ = [
     "RandomAgent",
     "ReActAgent",
     "RLAgent",
+    "TurnPlanPolicy",
     "ReflexionAgent",
     "VoyagerAgent",
 ]

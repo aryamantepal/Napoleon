@@ -96,6 +96,12 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="mastaba: one LLM call per worker instead of one per turn",
     )
+    llm.add_argument(
+        "--max-repairs",
+        type=int,
+        default=None,
+        help="turnplan: LLM repairs of illegal orders per turn before greedy fallback (10)",
+    )
     cont = parser.add_argument_group("continual harness", "for --agent continual")
     cont.add_argument(
         "--bootstrap-from",
@@ -896,6 +902,7 @@ def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
         "verify": False if args.no_verify else None,
         "advisor_every": args.advisor_every,
         "turn_tokens": args.turn_tokens,
+        "max_repairs": args.max_repairs,
         "batch": False if args.no_batch else None,
     }
 
