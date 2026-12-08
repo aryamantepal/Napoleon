@@ -45,11 +45,15 @@ def entry(turn, *intents):
     }
 
 
-def write_run(path, steps, final_turn, diary=True):
+def write_run(path, steps, final_turn, diary=True, **config):
     """A run file written line by line: ``steps`` is a list of (turn, action, ok, events)."""
     lines = [
         RunHeader(
-            backend="fake", scenario="default", seed=0, agent="direct", config={"diary": diary}
+            backend="fake",
+            scenario="default",
+            seed=0,
+            agent="direct",
+            config={"diary": diary, **config},
         )
     ]
     last = None
@@ -114,7 +118,7 @@ def test_censored_when_the_game_ends_inside_the_window(tmp_path):
     assert (ft.stated, ft.censored, ft.resolved) == (1, 1, 0) and ft.rate is None
 
 
-def test_restating_an_open_intent_counts_once(tmp_path):
+def test_every_restatement_counts_and_one_action_fulfils_them_all(tmp_path):
     run = write_run(
         tmp_path / "r.jsonl",
         [
@@ -126,7 +130,7 @@ def test_restating_an_open_intent_counts_once(tmp_path):
         final_turn=30,
     )
     ft = follow_through(run)
-    assert (ft.stated, ft.fulfilled) == (1, 1) and ft.delays == (3,)
+    assert (ft.stated, ft.fulfilled) == (3, 3) and ft.delays == (3, 2, 1)
 
 
 def test_targets_by_type(tmp_path):
@@ -174,7 +178,7 @@ def test_metrics_and_report_show_follow_through(tmp_path, capsys):
     )
     assert main(["metrics", str(run_dir / "default-seed0-diary.jsonl")]) == 0
     assert '"rate": 1.0' in capsys.readouterr().out
-    assert main(["report", str(tmp_path / "sweep"), "--followthrough-window", "5"]) == 0
+    assert main(["report", str(tmp_path / "sweep"), "--rag-k", "5"]) == 0
     csv_text = (tmp_path / "sweep" / "summary.csv").read_text()
     assert "followthrough" in csv_text.splitlines()[0]
     md = (tmp_path / "sweep" / "summary.md").read_text()

@@ -308,7 +308,7 @@ function agentEvent(ev) {
   if (ev.type === "board_check") {
     const c = ev.check || {};
     const verdict = ev.actual === "unknown" || ev.actual === "tie" ? "" : (ev.named === ev.actual ? " (right)" : " (wrong)");
-    return `Board check, turn ${ev.turn}: threat ${c.threat_level}, leader "${c.leader}"${verdict}` + (c.note ? ` · ${c.note}` : "");
+    return `Board check${ev.prompted === false ? " (unprompted)" : ""}, turn ${ev.turn}: threat ${c.threat_level}, leader "${c.leader}"${verdict}` + (c.note ? ` · ${c.note}` : "");
   }
   if (ev.type === "diary") {
     if (!ev.entry) return `Diary for turn ${ev.turn} not written: ${ev.error}`;

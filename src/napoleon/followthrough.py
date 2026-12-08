@@ -1,19 +1,27 @@
-"""Plan follow-through: how many of the moves an agent commits to does it then make?
+"""Plan follow-through and the Reflection-Action Gap (RAG@K).
 
-CivBench (Wilkinson, arXiv:2609.02459) found that only about half of an agent's stated concrete
-next moves happened within 10 turns (the knowing-doing gap). Here the stated moves are the
-typed ``intents`` in the agent's diary entries (``napoleon.diary``), so extraction is exact:
-no free text is parsed and no model judges anything.
+CivBench (Wilkinson, arXiv:2609.02459) measures how many of the concrete next moves an agent
+states in its planning reflection it then makes within K turns: ``RAG@K = (Y + 0.5 P) / total``,
+where Y commitments were executed, P partly executed, and the rest not. CivBench labels each
+commitment with an LLM rubric. Here the commitments are the typed ``intents`` in the agent's
+diary entries (``napoleon.diary``), so extraction and labelling are exact: no free text is
+parsed and no model judges anything.
 
-An intent stated in the entry for turn ``t`` is **fulfilled** when an accepted action of the
-same type on the same target is taken in turns ``t+1 .. t+N`` (``N = window``, default 10); its
+An intent stated in the entry for turn ``t`` is **fulfilled** (Y) when an accepted action of the
+same type on the same target is taken in turns ``t+1 .. t+K`` (``K = window``, default 10); its
 delay is the action's turn minus ``t``. Same target means: a unit id (or, for ``move_unit``, the
 destination tile), a city id or item name for production, and the tech or civic name. A
 ``unit_command`` intent that names a command needs that command. An intent whose window passed
-without a match is **expired**. It is **partial** if an action of its type was taken on another
-target meanwhile. One whose window runs past the end of the game is **censored**: there was not
-time to judge it, so it is left out of the rate. Restating an intent that is still open does not
-count it twice. Runs with no diary have no follow-through (``None``), not zero.
+without a match is **expired**. It is **partial** (P) if an action of its type was taken on
+another target meanwhile, and not executed otherwise. So ``RAG@K = (fulfilled + 0.5 partial) /
+(fulfilled + expired)``.
+
+Every statement is its own commitment: an agent that restates a plan each turn is judged on each
+restatement, and one action fulfils every open restatement of it. (Merging restatements into one
+open intent would let a longer window lower the score, because a restatement could no longer
+open a fresh window.) Our choice, not the paper's: an intent whose window runs past the end of
+the game is **censored**, since there was not time to judge it, and is left out of the
+denominator. Runs with no diary have no follow-through (``None``), not zero.
 """
 
 from __future__ import annotations
@@ -59,12 +67,20 @@ class FollowThrough:
         return self.fulfilled / self.resolved if self.resolved else None
 
     @property
+    def rag(self) -> float | None:
+        """RAG@K, ``(Y + 0.5 P) / judged``; ``None`` when nothing could be judged."""
+        return (self.fulfilled + 0.5 * self.partial) / self.resolved if self.resolved else None
+
+    @property
     def median_delay(self) -> float | None:
         return float(median(self.delays)) if self.delays else None
 
     def summary(self) -> dict[str, Any]:
+        rag = self.rag
         return {
             "window": self.window,
+            "rag_k": self.window,
+            "rag_at_k": None if rag is None else round(rag, 4),
             "intents": self.stated,
             "fulfilled": self.fulfilled,
             "expired": self.expired,
@@ -74,11 +90,6 @@ class FollowThrough:
             "rate": None if self.rate is None else round(self.rate, 4),
             "median_delay": self.median_delay,
         }
-
-
-def _key(i: Intent) -> tuple[str, str, str | None]:
-    target = f"{i.target.q},{i.target.r}" if isinstance(i.target, Coord) else repr(i.target)
-    return i.type, target, i.command
 
 
 def same_type(i: Intent, a: Action) -> bool:
@@ -127,7 +138,7 @@ def follow_through(run: Run, window: int = DEFAULT_WINDOW) -> FollowThrough | No
     if window < 1:
         raise ValueError(f"window must be >= 1, got {window}")
     diary = False
-    pending: dict[tuple[str, str, str | None], _Open] = {}
+    pending: list[_Open] = []
     stated = fulfilled = expired = partial = on_time = 0
     delays: list[int] = []
 
@@ -144,31 +155,35 @@ def follow_through(run: Run, window: int = DEFAULT_WINDOW) -> FollowThrough | No
             if found is None:
                 continue
             turn, intents = found
-            for i in intents:
-                if _key(i) not in pending:
-                    pending[_key(i)] = _Open(i, turn)
-                    stated += 1
-        for k, o in list(pending.items()):
+            pending += [_Open(i, turn) for i in intents]
+            stated += len(intents)
+        still = []
+        for o in pending:
             if s.turn > o.stated + window:
                 expire(o)
-                del pending[k]
+            else:
+                still.append(o)
+        pending = still
         if s.action is None or not s.result.ok:
             continue
-        for k, o in list(pending.items()):
+        still = []
+        for o in pending:
             if matches(o.intent, s.action):
                 fulfilled += 1
                 delays.append(s.turn - o.stated)
                 on_time += s.turn <= o.intent.by_turn
-                del pending[k]
-            elif same_type(o.intent, s.action):
+                continue
+            if same_type(o.intent, s.action):
                 o.partial = True
+            still.append(o)
+        pending = still
     if not diary:
         return None
     last = (
         run.footer.final_snapshot.turn if run.footer else (run.steps[-1].turn if run.steps else 0)
     )
     censored = 0
-    for o in pending.values():
+    for o in pending:
         if last > o.stated + window:  # the whole window was played
             expire(o)
         else:

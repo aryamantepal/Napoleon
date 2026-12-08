@@ -2,7 +2,11 @@
 
 CivBench (Wilkinson, arXiv:2609.02459) found that external memory decides whether a game
 finishes: without a per-turn on-disk diary only 21% of its games reached an ending. Its diary
-has five fields, kept here: tactical, strategic, tooling, planning and hypothesis. Each entry
+has five fields, kept here with the meanings of its AGENTS.md: tactical (what happened: specific
+units, tiles, outcomes), strategic (standings vs rivals: yields, city count, victory path
+viability with numbers), tooling (tool issues observed, or "No issues"), planning (concrete
+actions for the next 5-10 turns with turn estimates) and hypothesis (specific predictions:
+attack timing, milestone turns, biggest risks). Each entry
 can also list up to three typed ``intents``, concrete actions the agent commits to by a turn,
 which ``napoleon.followthrough`` checks against what it then did.
 
@@ -71,15 +75,16 @@ class DiaryEntry(BaseModel):
 DIARY_FORMAT = """\
 You keep a diary: after every turn you write one entry about the turn that just ended.
 Reply with one JSON object and nothing else:
-{"tactical": "<what happened this turn and why>",
- "strategic": "<how the game stands and your longer-term plan>",
- "tooling": "<what you learned about the actions and how the game answers them>",
- "planning": "<your next concrete moves>",
- "hypothesis": "<a guess about the game you will test>",
+{"tactical": "<what happened: specific units, tiles and outcomes>",
+ "strategic": "<standings vs rivals: yields, city count, victory path viability, with numbers>",
+ "tooling": "<tool or action issues you observed, or 'No issues'>",
+ "planning": "<concrete actions for the next 5-10 turns, with turn estimates>",
+ "hypothesis": "<specific predictions: attack timing, milestone turns, biggest risks>",
  "intents": [{"type": "<action type>", "target": <id, {"q":..,"r":..} or name>, "by_turn": <turn>}]}
-Keep each field to one or two sentences. "intents" lists up to three actions you commit to,
-each by the turn you will have taken it; "type" is one of move_unit, unit_command,
-set_production, set_research, set_civic, and a unit_command intent may add "command".
+Keep each field to one or two sentences. "intents" lists up to three of the concrete actions in
+your planning, each by the turn you will have taken it; "type" is one of move_unit,
+unit_command, set_production, set_research, set_civic, and a unit_command intent may add
+"command".
 """
 
 

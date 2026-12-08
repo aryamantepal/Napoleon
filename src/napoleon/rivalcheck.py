@@ -1,16 +1,25 @@
-"""A periodic rival check (the ``--rival-check N`` prompting condition).
+"""Board checks: the ``--rival-check N`` reminder, the ``--board-check`` option, and PMR.
 
 CivBench (Wilkinson, arXiv:2609.02459) found that in 7 of 20 losses where a rival's victory was
 visible in advance, the agent never checked for it in the 20 turns before losing; agents did 4
-to 10 of about 16 scheduled checks per game. Napoleon pushes the whole snapshot, so a check is
-something the agent has to state: every N turns the prompt gains a ``# Board check`` section,
-and the agent's JSON reply may carry a ``board_check`` (threat level, who leads on score, a
-note). No extra model call is made.
+to 10 of about 16 scheduled checks per game, and spent 0.96 to 2.13% of their non-infrastructure
+tool calls on strategic monitoring (the Proactive Monitoring Rate, PMR). Napoleon pushes the
+whole snapshot, so a check is something the agent has to state: its JSON reply may carry a
+``board_check`` (threat level, who leads on score, a note) on any turn, and no extra model call
+is made.
+
+Two ways to ask for it. ``--board-check`` only tells the agent the field exists, so every check
+is the agent's own (CivBench's setting, where the victory tools are always listed and a soft
+advisory comes only every ~20 turns). ``--rival-check N`` also adds a ``# Board check`` section
+every N turns until the agent answers that turn; a check then measures compliance with a
+reminder, not initiative.
 
 Each check given is recorded as an agent event with the leader the agent named, read from its
 words by fixed rules, and the actual leader from the scores in the snapshot it saw. Reports count
-checks requested, checks done, and how often the named leader was right. On live Civ VI the same
-reminder maps to calling civ6-mcp's victory-progress tool.
+checks requested, checks done and how often the named leader was right, plus CivBench's
+``victory_check_count`` and ``victory_check_freq`` (checks per turn played), its PMR and its
+Table 2 missed-warning flag ``queried_last_20``. On live Civ VI the same reminder maps to calling
+civ6-mcp's victory-progress tool.
 """
 
 from __future__ import annotations
@@ -35,6 +44,16 @@ Before you act this turn, assess the rivals. Add a "board_check" field to your J
 "board_check": {"threat_level": "low" | "medium" | "high", "leader": "<who leads on score: you, \
 or a rival by name>", "note": "<rival score and cities, and barbarians near you>"}
 """
+
+HINT = """
+
+# Board check (optional)
+At any turn you may also add a "board_check" field to your JSON reply, to assess the rivals:
+"board_check": {"threat_level": "low" | "medium" | "high", "leader": "<who leads on score: you, \
+or a rival by name>", "note": "<rival score and cities, and barbarians near you>"}
+"""
+
+LAST_TURNS = 20  # the stretch before the game ends that CivBench's Table 2 looks at
 
 US_WORDS = ("you", "we", "us", "me", "i", "my", "myself", "our", "player 0")
 RIVAL_WORDS = ("rival", "rivals", "opponent", "enemy", "they", "them", "player 1", "ai")
@@ -103,12 +122,16 @@ def actual_leader(snap: Snapshot) -> Truth:
 
 
 class RivalCheck:
-    """When a check is due, what to add to the prompt, and the event for a check given."""
+    """When a reminder is due, what to add to the prompt, and the event for a check given.
 
-    def __init__(self, every: int) -> None:
-        if every < 1:
+    ``every`` is the reminder interval (``None``: no reminders). ``advertise`` tells the agent the
+    ``board_check`` field exists on every turn. A check in the reply is taken on any turn."""
+
+    def __init__(self, every: int | None = None, advertise: bool = False) -> None:
+        if every is not None and every < 1:
             raise ValueError(f"--rival-check must be at least 1, got {every}")
         self.every = every
+        self.advertise = advertise
         self.done_turn: int | None = None
 
     def reset(self) -> None:
@@ -116,22 +139,28 @@ class RivalCheck:
 
     def due(self, snap: Snapshot) -> bool:
         """Every ``every`` turns, until the agent gives a check that turn."""
-        return snap.turn % self.every == 0 and self.done_turn != snap.turn
+        return (
+            self.every is not None and snap.turn % self.every == 0 and self.done_turn != snap.turn
+        )
 
     def section(self, snap: Snapshot) -> str:
-        return SECTION if self.due(snap) else ""
+        if self.due(snap):
+            return SECTION
+        return HINT if self.advertise else ""
 
     def take(self, snap: Snapshot, reply: str) -> tuple[dict[str, Any], ...]:
-        """The event for a check in ``reply`` if one was due and given, else ``()``."""
-        if not self.due(snap):
-            return ()
+        """The event for a check in ``reply``, if it carries one: on a due turn it answers the
+        reminder, on any other turn it is the agent's own (``prompted`` is false)."""
         check = parse_check(reply)
         if check is None:
             return ()
-        self.done_turn = snap.turn
+        prompted = self.due(snap)
+        if prompted:
+            self.done_turn = snap.turn
         event = {
             "type": "board_check",
             "turn": snap.turn,
+            "prompted": prompted,
             "check": check.model_dump(),
             "named": named_side(check.leader, snap),
             "actual": actual_leader(snap),
@@ -141,11 +170,15 @@ class RivalCheck:
 
 @dataclass(frozen=True)
 class RivalCheckStats:
-    every: int
-    requested: int  # check turns the agent played
+    every: int | None  # reminder interval; None when the agent was never reminded (--board-check)
+    requested: int  # reminder turns the agent played
     done: int  # of those, turns it gave a check
     judged: int  # checks whose named and actual leader are both clear (no tie)
     correct: int
+    checks: int = 0  # board checks given, on any turn (CivBench's victory_check_count)
+    actions: int = 0  # decisions other than end_turn, accepted or rejected
+    turns_played: int = 0
+    queried_last_20: bool = False  # a check in the last 20 turns played (Table 2's missed warning)
 
     @property
     def compliance(self) -> float | None:
@@ -155,9 +188,20 @@ class RivalCheckStats:
     def accuracy(self) -> float | None:
         return self.correct / self.judged if self.judged else None
 
+    @property
+    def pmr(self) -> float | None:
+        """Proactive Monitoring Rate: checks over non-infrastructure decisions, the checks
+        included (CivBench counts the monitoring calls among the calls)."""
+        total = self.checks + self.actions
+        return self.checks / total if total else None
+
+    @property
+    def victory_check_freq(self) -> float | None:
+        """Checks per turn played, as in civ6-mcp's evals/metrics.py."""
+        return self.checks / self.turns_played if self.turns_played else None
+
     def summary(self) -> dict[str, Any]:
-        rate = self.compliance
-        acc = self.accuracy
+        rate, acc, pmr, freq = self.compliance, self.accuracy, self.pmr, self.victory_check_freq
         return {
             "every": self.every,
             "requested": self.requested,
@@ -166,16 +210,30 @@ class RivalCheckStats:
             "judged": self.judged,
             "correct": self.correct,
             "accuracy": None if acc is None else round(acc, 4),
+            "victory_check_count": self.checks,
+            "victory_check_freq": None if freq is None else round(freq, 4),
+            "pmr": None if pmr is None else round(pmr, 4),
+            "queried_last_20": self.queried_last_20,
         }
 
 
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def rival_check_stats(run: Run) -> RivalCheckStats | None:
-    """Checks requested, given and right over one run; ``None`` if the condition was off."""
-    every = run.header.config.get("rival_check")
-    if not isinstance(every, int) or isinstance(every, bool) or every < 1:
+    """Board checks over one run; ``None`` if neither ``--board-check`` nor ``--rival-check`` was
+    on, so older runs have no PMR rather than a PMR of zero."""
+    cfg = run.header.config
+    every = cfg.get("rival_check") if _is_int(cfg.get("rival_check")) else None
+    if every is not None and every < 1:
+        every = None
+    if every is None and not cfg.get("board_check"):
         return None
-    due = {s.turn for s in run.steps if s.turn % every == 0}
+    snaps = run.turn_snapshots()
+    first, last = (snaps[0].turn, snaps[-1].turn) if snaps else (0, 0)
     events = [e for s in run.steps for e in s.agent_events if e.get("type") == "board_check"]
+    due = {s.turn for s in run.steps if every and s.turn % every == 0}
     judged = [
         e
         for e in events
@@ -187,4 +245,10 @@ def rival_check_stats(run: Run) -> RivalCheckStats | None:
         done=len({e.get("turn") for e in events} & due),
         judged=len(judged),
         correct=sum(1 for e in judged if e["named"] == e["actual"]),
+        checks=len(events),
+        actions=sum(1 for s in run.steps if s.action is None or s.action.type != "end_turn"),
+        turns_played=last - first,
+        queried_last_20=any(
+            isinstance(e.get("turn"), int) and e["turn"] > last - LAST_TURNS for e in events
+        ),
     )

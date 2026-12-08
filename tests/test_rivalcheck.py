@@ -3,6 +3,7 @@ the ground truth, recording and reporting compliance and accuracy, and the sweep
 
 import json
 import random
+import re
 
 import pytest
 from hypothesis import given
@@ -86,16 +87,17 @@ def test_named_side_and_truth_are_total(text, score, rival):
 
 
 @given(st.integers(1, 12), st.integers(1, 60))
-def test_a_check_is_due_every_n_turns_until_given(every, turn):
+def test_a_reminder_is_due_every_n_turns_until_answered(every, turn):
     rc = RivalCheck(every)
     s = snap(turn=turn)
     due = turn % every == 0
     assert rc.due(s) == due and bool(rc.section(s)) == due
     given_reply = json.dumps({"board_check": {"threat_level": "low", "leader": "France"}})
-    events = rc.take(s, given_reply)
-    assert len(events) == (1 if due else 0)
-    assert not rc.due(s)  # given (or never due) this turn
-    assert rc.take(s, given_reply) == ()
+    (event,) = rc.take(s, given_reply)  # a check is taken on any turn
+    assert event["prompted"] is due
+    assert not rc.due(s)  # answered (or never due) this turn
+    (again,) = rc.take(s, given_reply)
+    assert again["prompted"] is False
     rc.reset()
     assert rc.due(s) == due
 
@@ -103,6 +105,14 @@ def test_a_check_is_due_every_n_turns_until_given(every, turn):
 def test_bad_intervals_are_refused():
     with pytest.raises(ValueError):
         RivalCheck(0)
+
+
+def test_without_a_reminder_the_hint_is_the_only_prompt():
+    plain, hinted = RivalCheck(None), RivalCheck(None, advertise=True)
+    s = snap(turn=10)
+    assert not plain.due(s) and plain.section(s) == ""
+    assert not hinted.due(s) and "board_check" in hinted.section(s)
+    assert "Before you act" not in hinted.section(s)
 
 
 def _checker(leader):
@@ -156,7 +166,7 @@ def test_off_means_no_prompt_section_and_no_stats(tmp_path):
 
 @given(st.integers(1, 6), st.integers(0, 200), st.sampled_from(["France", "Carthage", "?"]))
 def test_stats_bounds(every, seed, leader):
-    """requested >= done >= judged >= correct, on any game and answer."""
+    """requested >= done, and checks >= judged >= correct, on any game and answer."""
     import tempfile
     from pathlib import Path
 
@@ -165,7 +175,8 @@ def test_stats_bounds(every, seed, leader):
         scenario = random.Random(seed).choice(["default", "snowball", "skirmish"])
         run = _play(agent, Path(tmp), scenario, seed, turns=8)
     s = rival_check_stats(run)
-    assert s.requested >= s.done >= s.judged >= s.correct >= 0
+    assert s.requested >= s.done >= 0 and s.checks >= s.judged >= s.correct >= 0
+    assert s.pmr is None or 0.0 <= s.pmr <= 1.0
     assert s.accuracy is None or 0.0 <= s.accuracy <= 1.0
 
 
@@ -173,21 +184,92 @@ def test_option_plumbing_and_sweep(tmp_path):
     args = build_parser().parse_args(["run", "--agent", "direct", "--rival-check", "5"])
     assert _agent_options(args)["rival_check"] == 5
     assert _agent_options(build_parser().parse_args(["run"]))["rival_check"] is None
+    args = build_parser().parse_args(["run", "--agent", "direct", "--board-check"])
+    assert _agent_options(args)["board_check"] is True
+    assert _agent_options(build_parser().parse_args(["run"]))["board_check"] is None
 
     from napoleon.agents.factory import make_agent
     from napoleon.sweep import collect_runs, run_sweep, summarize
 
     def factory(cell):
         client = ScriptedClient(_checker("Carthage"))
-        return make_agent(cell.agent, client, rival_check=cell.rival_check or None, turn_log=True)
+        return make_agent(
+            cell.agent,
+            client,
+            rival_check=cell.rival_check or None,
+            board_check=cell.board_check or None,
+            turn_log=True,
+        )
 
     results = run_sweep(
-        ["direct"], ["snowball"], [0], tmp_path, factory, turns=6, rival_checks=[0, 3]
+        ["direct"],
+        ["snowball"],
+        [0],
+        tmp_path,
+        factory,
+        turns=6,
+        rival_checks=[0, 3],
+        board_checks=[False, True],
     )
     assert sorted(f.name for r in results for f in r.files) == [
+        "snowball-seed0-boardcheck.jsonl",
+        "snowball-seed0-rivalcheck3-boardcheck.jsonl",
         "snowball-seed0-rivalcheck3.jsonl",
         "snowball-seed0.jsonl",
     ]
-    rows = {r["rival_check"]: r for r in summarize(collect_runs(tmp_path))}
-    assert rows[0]["rival_checks"] is None
-    assert rows[3]["rival_checks"] == rows[3]["rival_checks_done"] == 2
+    rows = {(r["rival_check"], r["board_check"]): r for r in summarize(collect_runs(tmp_path))}
+    assert rows[0, False]["rival_checks"] is None and rows[0, False]["pmr"] is None
+    assert rows[3, False]["rival_checks"] == rows[3, False]["rival_checks_done"] == 2
+    assert rows[3, False]["pmr"] > 0
+    assert rows[0, True]["rival_checks"] == 0 and rows[0, True]["pmr"] > 0
+
+
+def _on_turns(turns, leader="France"):
+    """A stand-in model that adds a board check on the given turns, asked or not. It reads the
+    turn from the prompt's first line of the snapshot."""
+    pick = PickLegal()
+
+    def reply(messages):
+        out = json.loads(pick(messages))
+        turn = int(re.search(r"[Tt]urn (\d+)", messages[-1]["content"]).group(1))
+        if turn in turns:
+            out["board_check"] = {"threat_level": "low", "leader": leader, "note": "calm"}
+        return json.dumps(out)
+
+    return reply
+
+
+@pytest.mark.parametrize("cls", [DirectAgent, VoyagerAgent])
+def test_a_check_is_taken_on_any_turn_so_unprompted_pmr_is_not_zero(cls, tmp_path):
+    kwargs = {"skills_path": tmp_path / "skills.json"} if cls is VoyagerAgent else {}
+    agent = cls(ScriptedClient(_on_turns({2, 7})), turn_log=True, rival_check=5, **kwargs)
+    run = _play(agent, tmp_path)
+    events = [e for s in run.steps for e in s.agent_events if e["type"] == "board_check"]
+    assert {e["turn"] for e in events} >= {2, 7}
+    assert all(e["prompted"] is False for e in events if e["turn"] in (2, 7))
+    stats = rival_check_stats(run)
+    assert stats.checks == len(events) and stats.pmr > 0
+    assert stats.requested == 2 and stats.done == 0  # turns 5 and 10 were due and not answered
+
+
+@pytest.mark.parametrize("cls", [DirectAgent, VoyagerAgent])
+def test_board_check_alone_hints_every_turn_and_never_reminds(cls, tmp_path):
+    kwargs = {"skills_path": tmp_path / "skills.json"} if cls is VoyagerAgent else {}
+    client = ScriptedClient(_on_turns({4}))
+    agent = cls(client, turn_log=True, board_check=True, **kwargs)
+    run = _play(agent, tmp_path)
+    prompts = [c[-1]["content"] for c in client.calls]
+    assert all("# Board check (optional)" in p for p in prompts)
+    assert all("Before you act this turn" not in p for p in prompts)
+    assert run.header.config["board_check"] is True and "rival_check" not in run.header.config
+    stats = rival_check_stats(run)
+    assert stats.every is None and stats.requested == 0 and stats.compliance is None
+    assert stats.checks > 0 and stats.pmr == stats.checks / (stats.checks + stats.actions)
+    assert [e["turn"] for s in run.steps for e in s.agent_events if e["type"] == "board_check"]
+
+
+def test_without_either_option_the_prompt_never_mentions_it_and_pmr_is_none(tmp_path):
+    client = ScriptedClient(_on_turns({3}))
+    run = _play(DirectAgent(client, turn_log=True), tmp_path)
+    assert all("board_check" not in c[-1]["content"] for c in client.calls)
+    assert rival_check_stats(run) is None

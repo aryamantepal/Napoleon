@@ -257,3 +257,22 @@ def test_diary_turns_are_increasing_and_unique(seed):
         turns += [e["turn"] for e in d.events if e.get("type") == "diary"]
         snap, _ = env.step(d.action)
     assert turns == sorted(set(turns))
+
+
+def test_the_prompt_describes_the_five_fields_as_civbench_does():
+    """CivBench's AGENTS.md: tactical is what happened (units, tiles, outcomes), strategic the
+    standings against rivals with numbers, tooling the issues seen or "No issues", planning the
+    next 5-10 turns with turn estimates, and hypothesis specific predictions and risks."""
+    from napoleon.diary import DIARY_FORMAT
+
+    wanted = {
+        "tactical": ("specific units, tiles and outcomes",),
+        "strategic": ("standings vs rivals", "yields", "city count", "victory path", "numbers"),
+        "tooling": ("issues", "No issues"),
+        "planning": ("next 5-10 turns", "turn estimates"),
+        "hypothesis": ("specific predictions", "attack timing", "milestone turns", "risks"),
+    }
+    assert tuple(wanted) == FIELDS
+    for name, phrases in wanted.items():
+        line = next(line for line in DIARY_FORMAT.splitlines() if f'"{name}"' in line)
+        assert all(p in line for p in phrases), (name, line)

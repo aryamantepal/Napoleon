@@ -141,10 +141,15 @@ class VoyagerAgent:
         diary: bool = False,
         diary_window: int = DEFAULT_WINDOW,
         rival_check: int | None = None,
+        board_check: bool = False,
     ) -> None:
         self._client = client
         self.diary = Diary(diary_window) if diary else None
-        self.rival_check = RivalCheck(rival_check) if rival_check else None
+        self.rival_check = (
+            RivalCheck(rival_check or None, advertise=board_check)
+            if rival_check or board_check
+            else None
+        )
         self._reply: str | None = None  # the model's text behind this step's decision
         self.cot = cot
         self.stance = stance
@@ -181,7 +186,12 @@ class VoyagerAgent:
             "turn_log": self.turn_log is not None,
             "diary": self.diary is not None,
             **({"diary_window": self.diary.window} if self.diary else {}),
-            **({"rival_check": self.rival_check.every} if self.rival_check else {}),
+            **(
+                {"rival_check": self.rival_check.every}
+                if self.rival_check and self.rival_check.every
+                else {}
+            ),
+            **({"board_check": True} if self.rival_check and self.rival_check.advertise else {}),
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
 

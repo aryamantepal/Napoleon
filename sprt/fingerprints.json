@@ -68,7 +68,7 @@
         "--turn-log",
         "--diary"
       ],
-      "fingerprint": "ca09f9243096a4b2"
+      "fingerprint": "67e1286fd7986a1e"
     },
     "direct+turn_log+rival_check": {
       "agent": "direct",

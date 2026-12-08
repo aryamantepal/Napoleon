@@ -21,11 +21,13 @@ The condition (`shots`, `cot`, `demos`, `demo_pool`) is stored in the run header
 on-disk diary only 21% of games reached an ending. After each turn ends, the agent's next
 decision first asks the model for one entry about that turn, with CivBench's five fields:
 
-- **tactical**: what happened this turn and why
-- **strategic**: how the game stands and the longer-term plan
-- **tooling**: what it learned about the actions and how the game answers them
-- **planning**: its next concrete moves
-- **hypothesis**: a guess about the game it will test
+- **tactical**: what happened, with specific units, tiles and outcomes
+- **strategic**: standings against rivals, with yields, city count and how viable the path to a victory is, in numbers
+- **tooling**: tool or action issues observed, or "No issues"
+- **planning**: concrete actions for the next 5 to 10 turns, with turn estimates
+- **hypothesis**: specific predictions, such as attack timing, milestone turns and the biggest risks
+
+These are the meanings in CivBench's `AGENTS.md`, as the task brief gave them to us. We did not read the repository itself.
 
 An entry may also list up to three typed `intents`: an action type, a target (a unit or city
 id, a tile, or a tech, civic or item name) and the turn it commits to. `napoleon report` checks
@@ -44,26 +46,85 @@ The condition is stored in the run header (`diary`, `diary_window`). `napoleon s
 the turn log shows the moves of the current turn, and the diary carries what the agent made of
 earlier turns.
 
-## Plan follow-through
+## CivBench metrics
 
-CivBench found that only about half of an agent's stated concrete next moves happened within
-10 turns: 48% for Opus 4.6, 63% for GPT-5.4 and 66% for Gemini 3.1 Pro. Napoleon measures the
-same knowing-doing gap from the diary's typed `intents`, so nothing is read out of free text
-and no model judges anything.
+CivBench (Wilkinson, [arXiv:2609.02459](https://arxiv.org/abs/2609.02459); code
+[lmwilki/civ6-mcp](https://github.com/lmwilki/civ6-mcp)) reports three behaviour metrics beside
+the score. Napoleon computes each of them, with the changes below that a fake game with pushed
+snapshots and no LLM judge needs. `napoleon metrics`, `report` and `sweep` print them, pooled per
+agent and condition in the sweep. Runs that did not record what a metric needs show `-`, never
+zero.
 
-An intent stated in the entry for turn `t` is **fulfilled** when an accepted action of the same
-type on the same target is taken in turns `t+1` to `t+N`. The default N is 10, and
-`--followthrough-window` on `report` and `metrics` changes it. Same target means the unit id
-(or a move's destination tile), the city id or item name for production, and the tech or civic
-name. A `unit_command` intent that names a command needs that command. An intent whose window
-passes unmatched is **expired**, and **partial** if an action of its type went to another target
-meanwhile. One whose window outlasts the game is **censored** and left out of the rate.
-Restating an open intent does not count it twice.
+| Metric | Formula | Paper's numbers |
+| --- | --- | --- |
+| RAG@K, the Reflection-Action Gap | `(Y + 0.5 P) / commitments`, K = 10 turns | RAG@10: Opus 4.6 48.2%, GPT-5.4 63.2%, Gemini 3.1 Pro 65.8%. Pooled RAG@5 / @10 / @20: 40.8% / 57.7% / 63.4% |
+| PMR, the Proactive Monitoring Rate | `strategic monitoring calls / non-infrastructure calls` | 0.96% to 2.13% |
+| Victory checks | `victory_check_count`, `victory_check_freq = checks / turns_played` | 3.7 to 10.0 per game |
+| Missed warning (Table 2) | no check in the last 20 turns before the game ends | in 7 of 20 losses with a visible rival victory, the agent never checked |
 
-`napoleon metrics RUN` prints the counts, the fulfilled share and the median delay.
-`napoleon report` and `sweep` add `intents`, `followthrough` and `followthrough_delay` to
-`summary.csv` and `runs.csv`, and a follow-through column to `summary.md`, pooled per agent and
-condition. Runs without a diary show `-`, not zero.
+### RAG@K: how much of the plan happens
+
+A commitment is a concrete plan with a target: a unit, a city or a research item. In CivBench an
+LLM rubric reads the planning reflection and labels each commitment executed (Y), partly executed
+(P) or not executed within K turns. Napoleon labels them deterministically from the diary's typed
+`intents`, the companion of the `planning` field: an action type, a target (a unit or city id, a
+tile, or a tech, civic or item name) and a turn. No free text is read and no model judges.
+
+An intent stated in the entry for turn `t` is:
+
+- **Y, fulfilled**, when an accepted action of the same type on the same target is taken in turns `t+1` to `t+K`. Same target means the unit id (or a move's destination tile), the city id or item name for production, and the tech or civic name. A `unit_command` intent that names a command needs that command.
+- **P, partial**, when the window passes unmatched but an action of its type went to another target meanwhile (a different tech researched, a different unit moved).
+- **Not executed**, when the window passes with no action of its type.
+
+`RAG@K = (Y + 0.5 P) / (Y + P + not executed)`. A rejected action fulfils nothing.
+
+Two choices are ours, since the paper does not define them. First, an intent whose window outlasts
+the game is **censored** and left out of the denominator: there was no time to judge it. Second,
+every statement is its own commitment. An agent that restates a plan every turn is judged on each
+restatement, and one action fulfils all the open restatements. Merging restatements into one open
+intent would let a longer window lower the score, so RAG@K would not grow with K. With the
+game over, `0 <= RAG <= 1`, `RAG >= fulfilled / judged`, and RAG@K never falls as K grows. Near
+the game's end a larger K censors more intents, which can lower the mean (the tests state this
+precisely).
+
+K is one knob: `--rag-k K` on `metrics`, `report` and `sweep` (default 10; `--followthrough-window`
+is the old name for it on `metrics` and `report`). `--rag-k 5` and `--rag-k 20` give the other two
+values the paper reports. The summary names K (`rag_k`, and the `RAG@K` column of `summary.md`),
+and keeps the `intents`, `followthrough` (the share fulfilled outright) and
+`followthrough_delay` (median turns to fulfil) columns beside `rag_at_k`.
+
+### PMR: how much the agent watches the rivals
+
+CivBench divides the calls to strategic monitoring tools (`get_victory_progress`,
+`get_diplomacy`) by all calls except infrastructure ones such as `end_turn`. Napoleon pushes the
+whole snapshot, so the monitoring call is a filled-in `board_check` in the agent's reply (see
+[Board checks](#board-checks)). We define
+
+`PMR = board checks / (decisions that are not end_turn + board checks)`
+
+where a decision is any step whose action is not `end_turn`, accepted or rejected, and the checks
+are counted among the calls, as CivBench counts its monitoring calls among its tool calls. A
+`board_check` can be given on any turn, asked for or not, and each one given counts.
+
+**Which number to compare.** With `--board-check` the agent is told the field exists and never
+reminded, so every check is its own: that PMR is the one to set beside CivBench's, whose agents
+had the victory tools listed all game and got a soft advisory about every 20 turns. With
+`--rival-check N` the prompt also demands a check every N turns, so PMR (and the checks done
+column) then measures compliance with a reminder, not initiative.
+
+`victory_check_count` is the number of checks in a run, and `victory_check_freq` is
+`checks / turns_played`, as in civ6-mcp's `evals/metrics.py`. `queried_last_20` is Table 2's
+missed-warning flag turned around: true when at least one check came in the last 20 turns
+played. It is not conditioned on a rival's victory being visible, which CivBench did by hand
+over its losses. `report` and `sweep` pool PMR as the ratio of summed counts, show checks per
+game, the frequency, and the share of runs with `queried_last_20`.
+
+### How these differ from the paper
+
+- Our commitments come from typed intents and are labelled by a rule, not by an LLM rubric. That makes RAG exact and repeatable, and it misses plans that are real but not expressible as one of the five intent types.
+- Censored intents are excluded (above).
+- PMR counts one step's reply, not a separate tool call, and the fake game has no victory tools, so the monitoring is the agent's board assessment.
+- Our agents act on a small fake game, so the paper's numbers are a reference point and not a target.
 
 ## Rival checks
 
@@ -72,22 +133,25 @@ never checked for it in the 20 turns before losing. Its agents did 4 to 10 of ab
 scheduled checks per game. Napoleon pushes the whole snapshot, so here a check is something the
 agent must state.
 
-With `--rival-check N` (direct and voyager), every N turns the prompt gains a `# Board check`
-section until the agent answers it that turn. The answer is an optional `board_check` field in
-the same JSON reply, so no extra model call is made:
+Two options (direct and voyager) ask for one. `--board-check` tells the agent that its JSON reply
+may carry a `board_check` on any turn. `--rival-check N` also adds a `# Board check` section to the
+prompt every N turns until the agent answers it that turn, and accepts a check on any other turn
+too. The answer is an optional field in the same JSON reply, so no extra model call is made:
 
 ```
 "board_check": {"threat_level": "low" | "medium" | "high", "leader": "...", "note": "..."}
 ```
 
-Each check given is recorded as an agent event. It holds the leader the agent named, read from
-its words by fixed word lists (our civ, leader, "you" or "I" against a contact's civ, "rival",
-"opponent"). It also holds the actual leader on score among the players the agent has met, from
-the snapshot it saw. Before contact the leader is unknown, and ties are not judged.
-`napoleon metrics` and the reports give checks requested (check turns played), checks done,
-and accuracy (right leader among checks that could be judged). `sweep --rival-checks 0 5`
-compares intervals, with stem suffix `-rivalcheck5`. On live Civ VI the same reminder maps to
-calling civ6-mcp's victory-progress tool.
+Each check given is recorded as an agent event, with `prompted` true when it answered a
+reminder. It holds the leader the agent named, read from its words by fixed word lists (our civ,
+leader, "you" or "I" against a contact's civ, "rival", "opponent"). It also holds the actual
+leader on score among the players the agent has met, from the snapshot it saw. Before contact the
+leader is unknown, and ties are not judged. `napoleon metrics` and the reports give checks
+requested (reminder turns played), checks done (reminders answered), and accuracy (right leader
+among checks that could be judged), then the PMR numbers above. `sweep --rival-checks 0 5`
+compares intervals (stem suffix `-rivalcheck5`) and `sweep --board-checks off on` compares the
+unprompted option (`-boardcheck`). On live Civ VI the same check maps to calling civ6-mcp's
+victory-progress tool.
 
 The `snowball` scenario gives the check something to find. It is the default start on its own
 maps, but the rival founds a city every 5 turns instead of every 20, so an agent that ignores

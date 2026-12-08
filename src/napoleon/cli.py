@@ -83,6 +83,12 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
         help="direct, voyager: every N turns ask the agent to assess the rivals (a board_check "
         "in its reply); reports count checks requested, done and right",
     )
+    llm.add_argument(
+        "--board-check",
+        action="store_true",
+        help="direct, voyager: tell the agent it may add a board_check to any reply, with no "
+        "reminder, so PMR measures its own initiative (CivBench's setting)",
+    )
     llm.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
     llm.add_argument("--price-in", type=float, default=0.0, help="USD per million input tokens")
     llm.add_argument("--price-out", type=float, default=0.0, help="USD per million output tokens")
@@ -308,6 +314,21 @@ def build_parser() -> argparse.ArgumentParser:
         "only; default: --rival-check or off)",
     )
     sweep.add_argument(
+        "--rag-k",
+        type=int,
+        default=10,
+        metavar="K",
+        help="K of RAG@K in the summary: turns a diary intent has to be carried out (10)",
+    )
+    sweep.add_argument(
+        "--board-checks",
+        nargs="+",
+        choices=["off", "on"],
+        default=None,
+        help="compare without and with the unprompted board_check option (direct and voyager "
+        "only; default: --board-check or off)",
+    )
+    sweep.add_argument(
         "--diaries",
         nargs="+",
         choices=["off", "on"],
@@ -465,16 +486,27 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("path", type=Path)
     report.add_argument("--out", type=Path, default=None, help="default: the same directory")
     report.add_argument(
+        "--rag-k",
         "--followthrough-window",
+        dest="rag_k",
         type=int,
         default=10,
-        metavar="N",
-        help="turns a diary intent has to be carried out (default 10)",
+        metavar="K",
+        help="K of RAG@K: turns a diary intent has to be carried out (default 10; CivBench "
+        "also reports 5 and 20)",
     )
 
     metrics = sub.add_parser("metrics", help="print metrics for a recorded run")
     metrics.add_argument("path", type=Path)
-    metrics.add_argument("--followthrough-window", type=int, default=10, metavar="N")
+    metrics.add_argument(
+        "--rag-k",
+        "--followthrough-window",
+        dest="rag_k",
+        type=int,
+        default=10,
+        metavar="K",
+        help="K of RAG@K (default 10)",
+    )
 
     compare = sub.add_parser("compare", help="overlay several run files on one HTML page")
     compare.add_argument("paths", type=Path, nargs="+")
@@ -705,14 +737,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         from napoleon.sweep import write_report
 
-        summary, out = write_report(args.path, args.out, args.followthrough_window)
+        summary, out = write_report(args.path, args.out, args.rag_k)
         print((out / "summary.md").read_text(encoding="utf-8"))
         return 0 if summary else 1
     if args.command == "metrics":
         from napoleon.metrics import compute_metrics
         from napoleon.recording import load_run
 
-        metrics = compute_metrics(load_run(args.path), args.followthrough_window)
+        metrics = compute_metrics(load_run(args.path), args.rag_k)
         print(json.dumps(_summary(metrics), indent=2))
         return 0
     if args.command == "compare":
@@ -931,6 +963,7 @@ def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
         "diary": args.diary or None,
         "diary_window": args.diary_window,
         "rival_check": args.rival_check or None,
+        "board_check": args.board_check or None,
         "demos": args.demos,
         "shots": args.shots if isinstance(args.shots, int) else None,
         "stance": args.stance if isinstance(getattr(args, "stance", None), str) else None,
@@ -1070,6 +1103,7 @@ def _sweep(args: argparse.Namespace) -> int:
                 "stance": cell.stance,
                 "diary": cell.diary or None,
                 "rival_check": cell.rival_check or None,
+                "board_check": cell.board_check or None,
             },
         )
         if hasattr(agent, "memory"):
@@ -1086,7 +1120,8 @@ def _sweep(args: argparse.Namespace) -> int:
         print(
             f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots} stance {c.stance}"
             f"{' diary' if c.diary else ''}"
-            f"{f' rival-check {c.rival_check}' if c.rival_check else ''}] {state}",
+            f"{f' rival-check {c.rival_check}' if c.rival_check else ''}"
+            f"{' board-check' if c.board_check else ''}] {state}",
             file=sys.stderr,
         )
 
@@ -1106,8 +1141,11 @@ def _sweep(args: argparse.Namespace) -> int:
         stances=args.stances,
         diaries=[d == "on" for d in args.diaries] if args.diaries else [args.diary],
         rival_checks=args.rival_checks or [args.rival_check or 0],
+        board_checks=[b == "on" for b in args.board_checks]
+        if args.board_checks
+        else [args.board_check],
     )
-    summary, _ = write_report(out)
+    summary, _ = write_report(out, window=args.rag_k)
     print((out / "summary.md").read_text(encoding="utf-8"))
     failed = [r for r in results if r.error]
     for r in failed:
