@@ -388,6 +388,14 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("paths", type=Path, nargs="+")
     compare.add_argument("--html", type=Path, default=Path("compare.html"))
 
+    cl = sub.add_parser(
+        "compare-live", help="compare one live run with fake-game runs of the same agent, by turn"
+    )
+    cl.add_argument("live", type=Path, help="run file written with --backend civ6")
+    cl.add_argument("fake", type=Path, nargs="+", help="one or more fake-game run files")
+    cl.add_argument("--csv", type=Path, default=None, help="also write the per-turn table as CSV")
+    cl.add_argument("--html", type=Path, default=None, help="also write a page with line charts")
+
     replay = sub.add_parser("replay", help="turn a run file into a replay JSON and HTML page")
     replay.add_argument("path", type=Path)
     replay.add_argument("--out", type=Path, default=None, help="default: <run>.replay.json")
@@ -579,6 +587,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"napoleon: {exc}", file=sys.stderr)
             return 2
         print(json.dumps({"runs": len(data["runs"]), "html": str(args.html)}))
+        return 0
+    if args.command == "compare-live":
+        from napoleon.compare_live import render_text, write_compare_live
+
+        try:
+            data = write_compare_live(args.live, args.fake, args.csv, args.html)
+        except (ValueError, OSError) as exc:  # no snapshots, not a run file, or unreadable
+            print(f"napoleon: {exc}", file=sys.stderr)
+            return 2
+        print(render_text(data), end="")
         return 0
     if args.command == "replay":
         from napoleon.replay import write_replay
