@@ -696,7 +696,8 @@ def test_rival_expansion_refines_the_rule(scenario, seed, turn, met):
     and the player hears of it only after contact."""
     g = FakeCivGame(radius=7, max_turns=80)
     g.reset(scenario, seed)
-    g.turn, g.met_rival = turn, met
+    g.turn = turn
+    g.met = {FakeCivGame.RIVAL} if met else set()
     home = next(c for c in g.cities.values() if c.owner == FakeCivGame.RIVAL and c.is_capital)
     every = RIVAL_EXPANSION.get(scenario, RIVAL_EXPANDS_EVERY)
     sites = [c for c in g._ring(home.coord, 4) if g._can_found(c) and g._unit_at(c) is None]
@@ -707,7 +708,7 @@ def test_rival_expansion_refines_the_rule(scenario, seed, turn, met):
     expected = turn % every == 0 and bool(sites)
     assert len(founded) == (1 if expected else 0)
     assert g.rival_score == score + (5 if expected else 0)
-    assert (events == ["Carthage founded a new city"]) == (expected and met)
+    assert (events == [f"{g._civ(FakeCivGame.RIVAL)} founded a new city"]) == (expected and met)
     for city in founded:
         assert city.owner == FakeCivGame.RIVAL and distance(city.coord, home.coord) <= 4
     for a, b in itertools.combinations(g.cities.values(), 2):
