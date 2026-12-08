@@ -562,6 +562,47 @@ def test_regression_settler_without_room_costs_population_once():
     assert sum(u.type == "settler" for u in g.units.values()) == 1
 
 
+@given(
+    pop=st.integers(1, 6),
+    food=st.floats(0, 60, allow_nan=False),
+    item=st.sampled_from(sorted(DISTRICTS)),
+    prog=st.floats(0, 70, allow_nan=False),
+    blocked=st.booleans(),
+    other_open=st.booleans(),
+)
+def test_district_turn_refines_the_model(pop, food, item, prog, blocked, other_open):
+    """REFINEMENT: a district completes only on its chosen tile, deducting its cost; if the
+    chosen tile is unavailable, it never moves to another tile and keeps its progress."""
+    g = _game()
+    g._barbarian_phase = lambda: []
+    g._rival_phase = lambda: []
+    city = g._new_city(PLAYER, ORIGIN)
+    city.population, city.food_stored = pop, food
+    open_tiles = g._open_tiles(city)
+    assert open_tiles
+    chosen = open_tiles[0]
+    city.production, city.production_at, city.production_progress = item, chosen, prog
+    if blocked:
+        g.improvements[chosen] = "farm"
+        if not other_open:
+            for tile in open_tiles[1:]:
+                g.improvements[tile] = "farm"
+    y = g._city_yields(city)
+    s = {"pop": pop, "food": food, "y_food": y.food, "prog": prog, "y_prod": y.production}
+    s |= {"cost": PRODUCTION[item][0], "building": False, "room": not blocked, "settler": False}
+    m = city_turn(Py, s)
+    g._end_turn()
+    assert (city.population, city.food_stored) == (m["pop"], m["food"])
+    assert city.production_progress == pytest.approx(m["prog"])
+    assert (city.production is None) == m["placed"]
+    if m["placed"]:
+        assert city.districts == {item: chosen} and g.districts == {chosen: item}
+        assert city.production_at is None
+    else:
+        assert city.districts == {} and g.districts == {}
+        assert city.production == item and city.production_at == chosen
+
+
 def test_research_keeps_progress_proof():
     """PROOF: research progress stays >= 0, an item completes only when its cost is reached,
     and what carries over is exactly the excess."""
@@ -655,6 +696,15 @@ def _check_engine_state(g):
         assert c.food_stored >= 0 and c.production_progress >= 0
         here = g._unit_at(c.coord)
         assert here is None or here.owner == c.owner, "a unit stands in a foreign city"
+        for name, at in c.districts.items():
+            assert g.districts.get(at) == name
+    reserved = [
+        c.production_at
+        for c in g.cities.values()
+        if c.production in DISTRICTS and c.production_at is not None
+    ]
+    assert len(reserved) == len(set(reserved)), "two cities reserve the same district tile"
+    assert all(t not in g.districts and t not in g.improvements for t in reserved)
     for a, b in itertools.combinations(g.cities.values(), 2):
         assert distance(a.coord, b.coord) >= MIN_CITY_DISTANCE
     for tree in (g.tech, g.civics):
@@ -709,3 +759,35 @@ def test_regression_barbarians_never_fight_each_other(monkeypatch):
             pass
     assert fights, "no fight happened, so this test proves nothing"
     assert all(a != d for a, d in fights)
+
+
+def test_regression_districts_never_move_or_lose_production(monkeypatch):
+    """A district under construction holds its tile, so a city never completes a district on
+    a tile other than the one chosen and never clears production on a missing tile."""
+    completions = moved = cleared = 0
+    real = FakeCivGame._place_district
+
+    def spy(self, city):
+        nonlocal completions, moved, cleared
+        item, chosen = city.production, city.production_at
+        out = real(self, city)
+        if item in city.districts:
+            completions += 1
+            if city.districts[item] != chosen:
+                moved += 1
+        elif city.production is None:
+            cleared += 1
+        return out
+
+    monkeypatch.setattr(FakeCivGame, "_place_district", spy)
+    for scenario, seed in itertools.product(("default", "bad_opening"), range(4)):
+        env = CivEnv(FakeCivGame(max_turns=100))
+        agent = GreedyAgent()
+        agent.reset(seed)
+        snap = env.reset(scenario, seed)
+        while not snap.done:
+            _check_engine_state(env.backend)
+            snap, r = env.step(agent.act(snap).action)
+            assert r.ok
+    assert completions > 0, "no district completed, so this test proves nothing"
+    assert moved == 0 and cleared == 0

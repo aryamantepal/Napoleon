@@ -11,6 +11,7 @@ from napoleon.schema import (
     SCHEMA_VERSION,
     Coord,
     EndTurn,
+    ImproveTile,
     SetCivic,
     SetProduction,
     SetResearch,
@@ -133,6 +134,103 @@ def test_greedy_game_builds_districts():
         assert r.ok
     assert any("campus" in c.districts for c in snap.cities)
     assert any(t.district for t in snap.tiles)
+
+
+def _clear_blockers(env):
+    for b in env.observe().blockers:
+        if b.kind == "unit_needs_orders":
+            env.step(UnitCommand(unit_id=b.ref_id, command="skip"))
+    for kind, act in (
+        ("research_needed", SetResearch(tech="mining")),
+        ("civic_needed", SetCivic(civic="code_of_laws")),
+    ):
+        if any(b.kind == kind for b in env.observe().blockers):
+            env.step(act)
+
+
+def test_district_under_construction_holds_its_tile():
+    env, game, city1 = one_city(techs=("pottery", "writing", "mining", "currency"))
+    # Found a second city at distance 3 so both cities reach the same district tile.
+    site2 = next(c for c in game.terrain if distance(c, city1.coord) == 3 and game._can_found(c))
+    city2 = game._new_city(game.PLAYER, site2)
+    game._snapshot = None
+    pick = next(
+        a
+        for a in env.observe().legal_actions
+        if isinstance(a, SetProduction)
+        and a.city_id == city1.id
+        and a.item == "campus"
+        and distance(a.at, city2.coord) <= DISTRICT_RADIUS
+    )
+    # Ensure the tile would otherwise be improvable with a farm.
+    game.terrain[pick.at] = "grassland"
+    game.features.pop(pick.at, None)
+    game.resources.pop(pick.at, None)
+    builder = game._new_unit("builder", pick.at)
+    game._snapshot = None
+    assert any(
+        isinstance(a, ImproveTile) and a.unit_id == builder.id for a in env.observe().legal_actions
+    )
+    assert pick.at in game._open_tiles(city2)
+
+    snap, r = env.step(pick)
+    assert r.ok
+    assert not any(
+        isinstance(a, ImproveTile) and a.unit_id == builder.id for a in snap.legal_actions
+    )
+    assert not any(isinstance(a, SetProduction) and a.at == pick.at for a in snap.legal_actions)
+    assert pick.at not in game._open_tiles(city2)
+
+    # Switching away releases the tile for builders and other cities.
+    snap, r = env.step(SetProduction(city_id=city1.id, item="warrior"))
+    assert r.ok
+    assert any(isinstance(a, ImproveTile) and a.unit_id == builder.id for a in snap.legal_actions)
+    assert pick.at in game._open_tiles(city2)
+
+
+def test_district_whose_tile_is_gone_waits_without_moving_or_losing_production():
+    env, game, city = one_city()
+    pick = next(
+        a
+        for a in env.observe().legal_actions
+        if isinstance(a, SetProduction) and a.item == "campus"
+    )
+    env.step(pick)
+    cost = PRODUCTION["campus"][0]
+    city_obj = game.cities[city.id]
+    city_obj.production_progress = cost - 1
+
+    # Case 1: chosen tile is taken, while other open tiles still exist.
+    game.improvements[pick.at] = "farm"
+    game._snapshot = None
+    _clear_blockers(env)
+    snap, r = env.step(EndTurn())
+    assert r.ok, r.error
+    assert city_obj.districts == {} and game.districts == {}
+    assert city_obj.production == "campus" and city_obj.production_at == pick.at
+    assert city_obj.production_progress >= cost
+
+    # Case 2: no other open tiles exist either — still waits and keeps progress.
+    progress_before = city_obj.production_progress
+    for tile in list(game._open_tiles(city_obj)):
+        game.improvements[tile] = "farm"
+    game._snapshot = None
+    _clear_blockers(env)
+    snap, r = env.step(EndTurn())
+    assert r.ok, r.error
+    assert city_obj.districts == {} and game.districts == {}
+    assert city_obj.production == "campus" and city_obj.production_at == pick.at
+    assert city_obj.production_progress > progress_before
+
+    # Once the chosen tile frees up, it completes on that exact tile.
+    del game.improvements[pick.at]
+    game._snapshot = None
+    _clear_blockers(env)
+    snap, r = env.step(EndTurn())
+    assert r.ok, r.error
+    assert city_obj.districts == {"campus": pick.at}
+    assert game.districts == {pick.at: "campus"}
+    assert city_obj.production is None and city_obj.production_at is None
 
 
 # civ6 ---------------------------------------------------------------------------------

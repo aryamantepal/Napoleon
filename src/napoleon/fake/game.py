@@ -945,10 +945,18 @@ class FakeCivGame:
             )
         )
 
-    def _open_tiles(self, city: _City) -> list[Coord]:
+    def _reserved_tiles(self, *, exclude: _City | None = None) -> set[Coord]:
+        """Tiles held by districts currently under construction."""
+        return {
+            c.production_at
+            for c in self.cities.values()
+            if c is not exclude and c.production in DISTRICTS and c.production_at is not None
+        }
+
+    def _open_tiles(self, city: _City, *, exclude: _City | None = None) -> list[Coord]:
         """Tiles a district of the city could stand on."""
         owners = self._owners()
-        taken = {c.coord for c in self.cities.values()}
+        taken = {c.coord for c in self.cities.values()} | self._reserved_tiles(exclude=exclude)
         return [
             c
             for c in self._ring(city.coord, DISTRICT_RADIUS)
@@ -970,12 +978,10 @@ class FakeCivGame:
     def _place_district(self, city: _City) -> str:
         item, at = city.production, city.production_at
         assert item is not None
-        if at is None or at not in self._open_tiles(city):
-            options = self._district_tiles(city, item)
-            if not options:
-                city.production = city.production_at = None
-                return f"{city.name} has no tile for its {item}; it waits for orders"
-            at = options[0]
+        if at is None or at not in self._open_tiles(city, exclude=city):
+            # Keep the progress so no production is lost if the chosen tile is unavailable.
+            city.production_progress += self._cost(item)
+            return f"{city.name} has no tile for its {item}; it waits"
         city.districts[item] = at
         self.districts[at] = item
         self.features.pop(at, None)
@@ -1049,7 +1055,7 @@ class FakeCivGame:
         )
 
     def _improvements_here(self, c: Coord) -> list[str]:
-        if c in self.improvements or c in self.districts:
+        if c in self.improvements or c in self.districts or c in self._reserved_tiles():
             return []
         terrain, feature = self.terrain[c], self.features.get(c)
         resource = self.resources.get(c)
