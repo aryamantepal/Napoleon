@@ -40,6 +40,24 @@ napoleon sweep --agents greedy rl --checkpoint models/ppo.npz --seeds 0-4 --turn
 
 The curve CSV has, per evaluation, the games trained so far, mean training return and score, the share of truncated games, and the greedy-style evaluation score per scenario on the held-out seeds (deterministic argmax policy, 50 turns).
 
+## Training at scale
+
+```
+napoleon train --agent ppo --episodes 3200 --batch-episodes 32 --workers 6 \
+  --rivals greedy=1,random=1 --eval-every-updates 5 \
+  --checkpoint-dir models/run1.ckpt --checkpoint-every 10 --out models/run1.npz
+napoleon train ... --resume          # same command again: continues from models/run1.ckpt/state.npz
+```
+
+- **Parallel rollouts** (`--workers N`, PPO only; 0 means all but two cores, and the count is never allowed above that). Each game samples with its own generator `default_rng([seed, i])`, and a batch is played with the policy from before its update, so the curve and the checkpoint are the same for any worker count (a test checks 1 against 2). The workers are spawned processes with one BLAS thread each.
+- **Rivals** (`--rivals greedy=2,random=1`). The fake game's own rival is scripted and has no agent to swap, so this works another way: for each training game a greedy or random agent (drawn from the mix, seeded) plays the same scenario and seed, and the terminal reward is per point of *margin* over that agent's score instead of per point of score. The curve gains `train_margin`. Without `--rivals` the reward is unchanged. The rival's games use training seeds only.
+- **Checkpoints and resume** (`--checkpoint-dir`, `--checkpoint-every` updates). `state.npz` holds the weights, Adam moments, progress and the curve so far (written to a temporary name and renamed); `policy-<games>.npz` is a normal checkpoint that `napoleon run --agent rl --checkpoint` loads. `--resume` refuses if the seed, scenarios, config, reward, rivals, setup or feature version differ, and a resumed run gives the same weights and curve as one that was never stopped. With no state yet it starts fresh.
+- **Held-out evaluation** every `--eval-every-updates N` updates (or `--eval-every` games), on `--eval-seeds` (below 10000), run in the workers too. The curve also carries `greedy_mean`, the greedy agent's score on the same seeds, as a reference line.
+- **Curve** `--curve` (CSV, default `<out>.curve.csv`) and `--plot` (a dependency-free SVG, default `<out>.curve.svg`), both rewritten at every evaluation so a stopped run keeps them.
+- `--setup` (for example `civbench`) goes to the game constructor as `setup=`, and `--features {2,3}` picks the feature version; the checkpoint records both, and `--resume` refuses if either differs.
+
+Speed on a 10-core Apple laptop shared with other jobs (64 games of 30 turns, batch 16, greedy and random rivals): 5.0 games/s serial, 11.6 with `--workers 4`; without rivals, 128 games: 8.3 serial, 18.7 with 4 workers. Both runs ended on the same evaluation score.
+
 ## The skirmish scenario
 
 `skirmish` is a short, combat-heavy fake-game scenario for training data (`--scenario skirmish` on `run`, `--scenarios skirmish` on `sweep`, `napoleon train --scenario skirmish`). It is not in the default scenario lists, so existing training and sweeps are unchanged.
