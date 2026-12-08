@@ -13,7 +13,7 @@ from napoleon.agents import AGENTS, LLM_AGENTS
 from napoleon.agents.base import Agent
 from napoleon.agents.factory import make_agent
 from napoleon.backend import GameBackend
-from napoleon.fake import SCENARIOS
+from napoleon.fake import SCENARIOS, SETUPS
 from napoleon.llm import API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MODEL, LLMClient, LLMError
 from napoleon.stance import STANCE_NAMES
 
@@ -159,7 +159,19 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"fake game: one of {', '.join(SCENARIOS)}; civ6: a scenario with a save",
     )
     run.add_argument("--seed", type=int, default=0)
-    run.add_argument("--turns", type=int, default=100)
+    run.add_argument(
+        "--setup",
+        choices=sorted(SETUPS),
+        default="default",
+        help="fake game only: 'civbench' is a CivBench-scale game (Standard map, 7 rivals, "
+        "330 turns, Quick pacing; docs/fake-civbench.md)",
+    )
+    run.add_argument(
+        "--turns",
+        type=int,
+        default=None,
+        help="turn limit (default 100; 330 for --setup civbench)",
+    )
     run.add_argument(
         "--max-steps",
         type=int,
@@ -487,11 +499,28 @@ def main(argv: list[str] | None = None) -> int:
         from napoleon.fake import FakeCivGame
         from napoleon.runner import STUCK_LIMIT, run_episodes, run_game
 
-        name = f"{args.backend}-{args.agent}-{args.scenario}-{args.seed}.jsonl"
+        if args.setup != "default" and args.backend != "fake":
+            print("napoleon: --setup applies to the fake backend only", file=sys.stderr)
+            return 2
+        setup = SETUPS[args.setup]
+        if args.setup != "default" and args.scenario not in setup.scenarios:
+            print(
+                f"napoleon: setup {args.setup} has only the scenarios {', '.join(setup.scenarios)}",
+                file=sys.stderr,
+            )
+            return 2
+        if args.turns is None:
+            args.turns = setup.turns
+        tag = "" if args.setup == "default" else f"{args.setup}-"
+        name = f"{args.backend}-{tag}{args.agent}-{args.scenario}-{args.seed}.jsonl"
         out = args.out or Path("runs") / name
         backend: GameBackend
         if args.backend == "fake":
-            backend = FakeCivGame(max_turns=args.turns)
+            try:
+                backend = FakeCivGame(max_turns=args.turns, setup=args.setup)
+            except ValueError as exc:
+                print(f"napoleon: {exc}", file=sys.stderr)
+                return 2
         else:
             from napoleon.civ6 import DEFAULT_SAVES, Civ6Backend
 

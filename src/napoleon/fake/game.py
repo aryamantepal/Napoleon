@@ -16,6 +16,7 @@ import math
 import random
 from dataclasses import dataclass, field
 
+from napoleon.fake.setups import DEFAULT, FakeSetup, continent, get_setup, start_ring
 from napoleon.hexgrid import distance, neighbors, within
 from napoleon.schema import (
     Action,
@@ -254,7 +255,17 @@ DEFAULT_WAVES = (BARBARIAN_FIRST_TURN, BARBARIAN_EVERY, MAX_BARBARIANS)
 
 MIN_CITY_DISTANCE = 3
 SIGHT = 2
+RIVAL_CIVS = ("Rome", "Greece", "Egypt", "Persia", "China", "Aztec", "Kongo")
 CITY_NAMES = ("Lutetia", "Massilia", "Lugdunum", "Burdigala", "Tolosa", "Arelate", "Nemausus")
+
+
+def _scaled(
+    spec: dict[str, tuple[int, tuple[str, ...]]], pace: float
+) -> dict[str, tuple[int, tuple[str, ...]]]:
+    """A tech or civic tree with every cost times ``pace``; the same object at pace 1."""
+    if pace == 1.0:
+        return spec
+    return {n: (round(cost * pace), pre) for n, (cost, pre) in spec.items()}
 
 
 @dataclass
@@ -333,31 +344,48 @@ class FakeCivGame:
     RIVAL = 1
     BARBARIANS = 2
 
-    def __init__(self, radius: int = 7, max_turns: int = 100) -> None:
-        self.radius = radius
-        self.max_turns = max_turns
-        self._configured_turns = max_turns
+    def __init__(
+        self,
+        radius: int | None = None,
+        max_turns: int | None = None,
+        setup: str | FakeSetup = "default",
+    ) -> None:
+        """``setup="civbench"`` is the opt-in CivBench-scale game (docs/fake-civbench.md);
+        its map size is fixed, ``max_turns`` may still change the horizon. The default setup
+        is the small game, with ``radius`` 7 and ``max_turns`` 100 unless given."""
+        self.setup = get_setup(setup)
+        if self.setup.land_radius and radius is not None:
+            raise ValueError(f"setup {self.setup.name!r} fixes the map radius")
+        self.radius = self.setup.radius if radius is None else radius
+        self.max_turns = self.setup.turns if max_turns is None else max_turns
+        self._configured_turns = self.max_turns
+        # Rival ids: the first is RIVAL; the rest take ids above BARBARIANS.
+        self.rivals = [self.RIVAL, *range(self.BARBARIANS + 1, self.BARBARIANS + self.setup.rivals)]
         self._initialized = False
 
     # GameBackend -----------------------------------------------------------------
 
     def reset(self, scenario: str, seed: int) -> None:
-        if scenario not in SCENARIOS:
-            raise ValueError(f"unknown scenario {scenario!r}; choose from {SCENARIOS}")
+        if scenario not in self.setup.scenarios:
+            raise ValueError(
+                f"unknown scenario {scenario!r}; choose from {self.setup.scenarios}"
+                + ("" if self.setup is DEFAULT else f" (setup {self.setup.name})")
+            )
         self.scenario = scenario
         self._snapshot: Snapshot | None = None
         self.rng = random.Random(f"{scenario}:{seed}")
         self.turn = 1
         self.gold = 10.0 if scenario == "default" else 0.0
         self._bought: set[int] = set()  # cities that bought something this turn
-        self.rival_score = 0
+        self.rival_scores = dict.fromkeys(self.rivals, 0)
         self.kills = 0
         self.max_turns = self._configured_turns
         if scenario == "skirmish":
             self.max_turns = min(self.max_turns, SKIRMISH_MAX_TURNS)
-        self.met_rival = False
-        self.tech = _Tree(TECHS)
-        self.civics = _Tree(CIVICS)
+        self.met: set[int] = set()  # rivals whose capital the player has seen
+        pace = self.setup.pace
+        self.tech = _Tree(_scaled(TECHS, pace))
+        self.civics = _Tree(_scaled(CIVICS, pace))
         self.government = START_GOVERNMENT
         self.policies: list[str | None] = [None] * len(GOVERNMENTS[START_GOVERNMENT][0])
         self.offered: set[str] = set()  # governments unlocked but not yet considered
@@ -377,6 +405,14 @@ class FakeCivGame:
         self._place_features(seed)
         self._update_sight()
         self._initialized = True
+
+    @property
+    def _chop_gain(self) -> int:
+        return round(CHOP_PRODUCTION * self.setup.pace)
+
+    @property
+    def rival_score(self) -> int:
+        return self.rival_scores[self.RIVAL]
 
     def snapshot(self) -> Snapshot:
         """The current state. Cached until ``apply`` or ``reset``: a snapshot is immutable."""
@@ -410,10 +446,10 @@ class FakeCivGame:
             for u in sorted(self.units.values(), key=lambda u: u.id)
             if u.owner == self.PLAYER or u.coord in visible
         )
-        contacts = (
-            (Contact(player_id=self.RIVAL, civ="Carthage", score=self.rival_score),)
-            if self.met_rival
-            else ()
+        contacts = tuple(
+            Contact(player_id=r, civ=self._civ(r), score=self.rival_scores[r])
+            for r in self.rivals
+            if r in self.met
         )
         blockers = self._blockers()
         done = self._done()
@@ -506,6 +542,16 @@ class FakeCivGame:
         origin = Coord(q=0, r=0)
         land = ["grassland"] * 5 + ["plains"] * 4 + ["hills"] * 2 + ["desert", "tundra"]
         terrain: dict[Coord, str] = {}
+        if self.setup.land_radius:
+            ground = continent(self.setup, self.rng)
+            for c in within(origin, self.radius):
+                if c not in ground:
+                    terrain[c] = "ocean"
+                elif self.rng.random() < 0.06:
+                    terrain[c] = "mountains"
+                else:
+                    terrain[c] = self.rng.choice(land)
+            return terrain
         for c in within(origin, self.radius):
             if distance(c, origin) == self.radius:
                 terrain[c] = "ocean"
@@ -517,6 +563,9 @@ class FakeCivGame:
 
     def _place_start(self) -> None:
         origin = Coord(q=0, r=0)
+        if self.setup.land_radius:
+            self._place_civbench_start()
+            return
         rival_at = Coord(q=self.radius - 2, r=-(self.radius - 2))
         self.terrain[rival_at] = "plains"
         rival = self._new_city(self.RIVAL, rival_at, name="Carthage")
@@ -551,6 +600,27 @@ class FakeCivGame:
                     self.terrain[c] = self.rng.choice(["desert", "tundra", "desert"])
             self.terrain[start] = "desert"
             self._new_unit("settler", start)
+
+    def _place_civbench_start(self) -> None:
+        """One start per player, evenly spaced on a ring of the continent."""
+        mine, *theirs = start_ring(self.setup, self.rng)
+        for rid, at in zip(self.rivals, theirs, strict=True):
+            self.terrain[at] = "plains"
+            rival = self._new_city(rid, at, name=self._civ(rid))
+            rival.population = 3
+        for c in [mine, *neighbors(mine)]:
+            if self.terrain[c] in IMPASSABLE:
+                self.terrain[c] = "plains"
+        self.terrain[mine] = "grassland"
+        self._new_unit("settler", mine)
+        self._new_unit("warrior", neighbors(mine)[0])
+
+    @staticmethod
+    def _civ(rival: int) -> str:
+        """The rival's name: the first is Carthage, as in the small game."""
+        if rival == FakeCivGame.RIVAL:
+            return "Carthage"
+        return RIVAL_CIVS[(rival - FakeCivGame.BARBARIANS - 1) % len(RIVAL_CIVS)]
 
     def _place_features(self, seed: int) -> None:
         """Scatter features and resources. Its own rng keeps the map and the game rng as
@@ -648,9 +718,9 @@ class FakeCivGame:
     def _update_sight(self) -> None:
         seen = self._visible()
         self.revealed |= seen
-        rival = next(c for c in self.cities.values() if c.owner == self.RIVAL)
-        if rival.coord in seen:
-            self.met_rival = True
+        for city in self.cities.values():
+            if city.is_capital and city.owner in self.rival_scores and city.coord in seen:
+                self.met.add(city.owner)
 
     def _tile_yield(self, c: Coord) -> tuple[float, float, float]:
         """(food, production, gold) of a tile: terrain, feature, resource and improvement."""
@@ -722,7 +792,7 @@ class FakeCivGame:
         return 1.0
 
     def _city_view(self, city: _City) -> City:
-        cost = PRODUCTION[city.production][0] if city.production else None
+        cost = self._cost(city.production) if city.production else None
         return City(
             id=city.id,
             owner=city.owner,
@@ -826,9 +896,13 @@ class FakeCivGame:
             out.append(item)
         return out
 
-    @staticmethod
-    def _price(item: str) -> int:
-        return PURCHASE_COST_FACTOR * PRODUCTION[item][0]
+    def _price(self, item: str) -> int:
+        return PURCHASE_COST_FACTOR * self._cost(item)
+
+    def _cost(self, item: str) -> int:
+        """Production cost of ``item``, scaled by the setup's pace (exact at pace 1)."""
+        cost = PRODUCTION[item][0]
+        return cost if self.setup.pace == 1.0 else round(cost * self.setup.pace)
 
     def _purchasable(self, city: _City) -> list[str]:
         """What the city could buy right now, affordable or not."""
@@ -1060,11 +1134,10 @@ class FakeCivGame:
         u.coord = action.to
         u.moves_left = max(0, u.moves_left - MOVE_COST.get(self.terrain[action.to], 1))
         u.fortified = False
-        before = self.met_rival
+        before = set(self.met)
         self._update_sight()
         events = [f"{u.type} {u.id} moved to ({action.to.q}, {action.to.r})"]
-        if self.met_rival and not before:
-            events.append("met Carthage")
+        events += [f"met {self._civ(r)}" for r in self.rivals if r in self.met - before]
         return StepResult(ok=True, events=tuple(events))
 
     def _spend_charge(self, u: _Unit) -> None:
@@ -1091,12 +1164,12 @@ class FakeCivGame:
             (c for c in self.cities.values() if c.owner == self.PLAYER),
             key=lambda c: (distance(c.coord, u.coord), c.id),
         )
-        city.production_progress += CHOP_PRODUCTION
+        city.production_progress += self._chop_gain
         self._spend_charge(u)
         return StepResult(
             ok=True,
             events=(
-                f"builder {u.id} cleared {feature}: {city.name} +{CHOP_PRODUCTION} production",
+                f"builder {u.id} cleared {feature}: {city.name} +{self._chop_gain} production",
             ),
         )
 
@@ -1197,7 +1270,7 @@ class FakeCivGame:
 
     def _label(self, u: _Unit) -> str:
         who = {self.PLAYER: "", self.RIVAL: "Carthaginian ", self.BARBARIANS: "barbarian "}
-        return f"{who[u.owner]}{u.type} {u.id}"
+        return f"{who.get(u.owner, 'rival ')}{u.type} {u.id}"
 
     def _barbarian_spot(self) -> Coord | None:
         """A free land tile 4 to 5 from the nearest player city, chosen with the game rng."""
@@ -1262,18 +1335,23 @@ class FakeCivGame:
     def _rival_phase(self) -> list[str]:
         if self.turn % RIVAL_EXPANDS_EVERY != 0:
             return []
-        home = next(c for c in self.cities.values() if c.owner == self.RIVAL and c.is_capital)
-        spots = [
-            c
-            for c in within(home.coord, 4)
-            if c in self.terrain and self._can_found(c) and self._unit_at(c) is None
-        ]
-        if not spots:
-            return []
-        spot = self.rng.choice(sorted(spots, key=lambda c: (c.q, c.r)))
-        self._new_city(self.RIVAL, spot, name=f"Carthage {self.turn // RIVAL_EXPANDS_EVERY + 1}")
-        self.rival_score += 5
-        return ["Carthage founded a new city"] if self.met_rival else []
+        events: list[str] = []
+        for rid in self.rivals:
+            home = next(c for c in self.cities.values() if c.owner == rid and c.is_capital)
+            spots = [
+                c
+                for c in within(home.coord, 4)
+                if c in self.terrain and self._can_found(c) and self._unit_at(c) is None
+            ]
+            if not spots:
+                continue
+            spot = self.rng.choice(sorted(spots, key=lambda c: (c.q, c.r)))
+            civ = self._civ(rid)
+            self._new_city(rid, spot, name=f"{civ} {self.turn // RIVAL_EXPANDS_EVERY + 1}")
+            self.rival_scores[rid] += 5
+            if rid in self.met:
+                events.append(f"{civ} founded a new city")
+        return events
 
     def _command(self, action: UnitCommand) -> StepResult:
         u = self.units[action.unit_id]
@@ -1297,7 +1375,7 @@ class FakeCivGame:
             science, culture, gold = science + y.science, culture + y.culture, gold + y.gold
             # Growth
             city.food_stored += y.food - 2 * city.population
-            threshold = 15 + 8 * (city.population - 1)
+            threshold = (15 + 8 * (city.population - 1)) * self.setup.pace
             if city.food_stored >= threshold:
                 city.population += 1
                 city.food_stored -= threshold
@@ -1307,7 +1385,7 @@ class FakeCivGame:
             # Production
             if city.production:
                 city.production_progress += y.production * self._prod_mult(city.production)
-                cost = PRODUCTION[city.production][0]
+                cost = self._cost(city.production)
                 if city.production_progress >= cost:
                     events.append(self._complete(city))
                     city.production_progress -= cost
@@ -1322,7 +1400,8 @@ class FakeCivGame:
                     events.append(f"{g} is available")
         # The rival grows on a fixed schedule so contact scores move.
         if self.turn % 2 == 0:
-            self.rival_score += 1
+            for rid in self.rivals:
+                self.rival_scores[rid] += 1
         events += self._barbarian_phase()
         events += self._rival_phase()
         for u in self.units.values():
@@ -1356,7 +1435,7 @@ class FakeCivGame:
         spot = self._spawn_spot(city)
         if spot is None:
             # Keep the progress so the unit appears once a tile frees up.
-            city.production_progress += PRODUCTION[item][0]
+            city.production_progress += self._cost(item)
             return f"{city.name} finished {item} but had no room; it waits"
         if item == "settler":  # paid when the settler appears, so waiting for room is free
             city.population = max(1, city.population - 1)
@@ -1366,7 +1445,8 @@ class FakeCivGame:
         return f"{city.name} trained {item}"
 
     def _done(self) -> bool:
-        return self.turn > self.max_turns or len(self.tech.completed) == len(TECHS)
+        tree_done = self.setup.tree_ends_game and len(self.tech.completed) == len(TECHS)
+        return self.turn > self.max_turns or tree_done
 
     def _require(self) -> None:
         if not self._initialized:
