@@ -4,6 +4,7 @@
 #
 #   scripts/live-run.sh greedy    # plan step 1: runs/baseline/greedy-<time>.{log,jsonl}
 #   scripts/live-run.sh mastaba   # plan step 2: runs/mastaba/mastaba-<time>.{log,jsonl}
+#   scripts/live-run.sh rl --checkpoint models/ppo.npz   # runs/rl/rl-<time>.{log,jsonl}
 #
 # It checks the game and the machine (napoleon.civ6.preflight), writes the run header at the
 # top of the .log, then plays on from the open game with `napoleon run --attach`, appending
@@ -16,6 +17,10 @@
 #   --wait-limit-min N mastaba: give up waiting for the GPU after N minutes (default 720)
 #   --poll-s N         mastaba: seconds between GPU checks while waiting (default 60)
 #
+# rl needs --checkpoint: the header records its path and sha256. It uses no LLM or GPU, so it
+# never waits for the GPU. Play the checkpoint on the scripted stand-in first:
+# `pytest tests/test_rl_live.py`.
+#
 # The script sets --agent, --backend, --attach, --turns and --out itself.
 set -euo pipefail
 
@@ -26,12 +31,13 @@ agent="${1:-}"
 case "$agent" in
   greedy) dir="runs/baseline"; agent_flags=() ;;
   mastaba) dir="runs/mastaba"; agent_flags=(--model qwen3:8b) ;;
+  rl) dir="runs/rl"; agent_flags=() ;;
   -h|--help) usage; exit 0 ;;
-  *) usage >&2; echo "usage: scripts/live-run.sh greedy|mastaba [flags]" >&2; exit 2 ;;
+  *) usage >&2; echo "usage: scripts/live-run.sh greedy|mastaba|rl [flags]" >&2; exit 2 ;;
 esac
 shift
 
-pre_flags=() extra=()
+pre_flags=() extra=() checkpoint=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run|--allow-mismatch|--allow-dirty|--no-wait) pre_flags+=("$1") ;;
@@ -39,11 +45,18 @@ while [ $# -gt 0 ]; do
     --wait-limit-min|--poll-s)
       if [ $# -lt 2 ]; then echo "live-run: $1 needs a value" >&2; exit 2; fi
       pre_flags+=("$1" "$2"); shift ;;
+    --checkpoint=*) checkpoint="${1#--checkpoint=}"; extra+=("$1") ;;
+    --checkpoint)
+      if [ $# -lt 2 ]; then echo "live-run: --checkpoint needs a value" >&2; exit 2; fi
+      checkpoint="$2"; extra+=("$1" "$2"); shift ;;
     -h|--help) usage; exit 0 ;;
     *) extra+=("$1") ;;
   esac
   shift
 done
+if [ "$agent" = rl ] && [ -z "$checkpoint" ]; then
+  echo "live-run: rl needs --checkpoint models/x.npz" >&2; exit 2
+fi
 dry_run=0
 for flag in ${pre_flags[@]+"${pre_flags[@]}"}; do [ "$flag" = --dry-run ] && dry_run=1; done
 
