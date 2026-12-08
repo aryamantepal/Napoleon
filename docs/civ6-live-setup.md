@@ -143,6 +143,37 @@ this checkout's `src`, so the commit in the header is the code that ran, worktre
 
 Under the log, the `.jsonl` is napoleon's own run file, and `napoleon metrics` reads it.
 
+### Continuing a crashed or stopped run
+
+If a long live run dies mid-game (Ollama timeout, tuner drop, laptop sleep, Ctrl-C) while Civ VI
+is still open on the same match, resume into the same run file instead of splitting the game across
+two files:
+
+```
+scripts/live-run.sh greedy --continue runs/baseline/greedy-<UTC time>.jsonl
+scripts/live-run.sh mastaba --continue runs/mastaba/mastaba-<UTC time>.jsonl
+```
+
+Or directly through `napoleon run`:
+
+```
+napoleon run --backend civ6 --attach --agent greedy --turns 330 --continue runs/baseline/greedy-<UTC time>.jsonl
+```
+
+`--continue` appends to the existing `.jsonl` (and `scripts/live-run.sh` appends to its matching
+`.log`) rather than creating a new file or writing a second header:
+
+- It refuses if the run file already has a footer with `reason == "done"`, or if the live game's
+  turn is behind the turn the file left off at.
+- If the live game is ahead of the last recorded turn (for example, turns were played by hand
+  between the crash and resuming), it writes a `gap` record with the turn numbers and continues
+  without inventing steps.
+- It writes a `continue` record (new commit sha, timestamp, agent config, and `cold_restart: true`
+  for stateful agents such as `react`, `reflexion`, `voyager`, `continual`, and `mastaba`, which
+  restart cold with no restored in-memory state; `greedy` needs nothing) and keeps step numbers
+  strictly increasing.
+- `load_run`, `napoleon metrics`, and `napoleon replay` treat the continued file as one run.
+
 The game's difficulty, map script, map size and speed come from Lua that has not run on the
 base game. If the header shows `?` for one, the read failed: check `PROBE_LUA` in
 `napoleon.civ6.preflight` against the game and write what you find here. The map seed's key is

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -9,11 +10,35 @@ from pathlib import Path
 from napoleon.agents.base import Agent, Decision
 from napoleon.env import CivEnv
 from napoleon.metrics import RunMetrics, compute_metrics
-from napoleon.recording import Recorder, Run, RunFooter, RunHeader, StepRecord, load_run
+from napoleon.recording import (
+    ContinueRecord,
+    GapRecord,
+    Recorder,
+    Run,
+    RunFooter,
+    RunHeader,
+    StepRecord,
+    inspect_resume,
+    load_run,
+)
 from napoleon.schema import EndTurn
 
 # After this many refusals of the same action in a row, the runner ends the turn for the agent.
 STUCK_LIMIT = 5
+
+# Agents that keep in-memory state across turns and therefore restart cold on --continue.
+STATEFUL_AGENTS = frozenset({"react", "reflexion", "voyager", "continual", "mastaba"})
+
+
+def current_commit(repo: Path | None = None) -> str | None:
+    """Return the current git HEAD commit hash, or ``None`` if unavailable."""
+    cmd = ["git", *(["-C", str(repo)] if repo is not None else []), "rev-parse", "HEAD"]
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5)
+    except OSError:
+        return None
+    sha = done.stdout.strip()
+    return sha if done.returncode == 0 and sha else None
 
 
 def run_game(
@@ -26,27 +51,64 @@ def run_game(
     seed: int = 0,
     max_steps: int = 100_000,
     stuck_limit: int | None = None,
+    continue_run: bool = False,
 ) -> RunMetrics:
     """Run until the game ends or ``max_steps`` is hit. The run file is written either way.
 
     An agent that sends the same action ``stuck_limit`` times in a row within one turn gets
     an ``end_turn`` sent in its place, so one agent bug can't burn every step of a long run.
+
+    When ``continue_run`` is true, appends to an existing unfinished run file at ``out`` from
+    an already-running backend (``env.attach()``) instead of resetting the game or writing a
+    new header.
     """
-    agent.reset(seed)
-    attach = getattr(agent, "attach_run", None)
-    if attach is not None:
-        attach(Path(out))  # lets an agent keep files next to the run file
-    snap = env.reset(scenario, seed)
-    config = agent.config() if hasattr(agent, "config") else {}
-    header = RunHeader(
-        backend=backend, scenario=scenario, seed=seed, agent=agent.name, config=config
-    )
+    prior_steps: list[StepRecord] = []
+    if continue_run:
+        state = inspect_resume(out)
+        agent.reset(seed)
+        attach = getattr(agent, "attach_run", None)
+        if attach is not None:
+            attach(Path(out))
+        snap = env.attach()
+        config = agent.config() if hasattr(agent, "config") else {}
+        gap: GapRecord | None = None
+        if state.expected_turn is not None:
+            if snap.turn < state.expected_turn:
+                raise ValueError(
+                    f"{out}: live game is at turn {snap.turn}, before recorded turn "
+                    f"{state.expected_turn}"
+                )
+            if snap.turn > state.expected_turn:
+                gap = GapRecord(from_turn=state.expected_turn, to_turn=snap.turn)
+        cont = ContinueRecord(
+            commit=current_commit(),
+            agent=agent.name,
+            config=config,
+            cold_restart=agent.name in STATEFUL_AGENTS,
+            from_step=state.next_step,
+            turn=snap.turn,
+        )
+        header = state.header
+        prior_steps = state.steps
+        recorder = Recorder.resume(out, cont, gap=gap)
+    else:
+        agent.reset(seed)
+        attach = getattr(agent, "attach_run", None)
+        if attach is not None:
+            attach(Path(out))  # lets an agent keep files next to the run file
+        snap = env.reset(scenario, seed)
+        config = agent.config() if hasattr(agent, "config") else {}
+        header = RunHeader(
+            backend=backend, scenario=scenario, seed=seed, agent=agent.name, config=config
+        )
+        recorder = Recorder(out, header)
+
     observe = getattr(agent, "observe_result", None)
     reason = "done"
     records: list[StepRecord] = []
     overhead = None
     last, repeats = None, 0  # the action sent and how many times in a row this turn
-    with Recorder(out, header) as rec:
+    with recorder as rec:
         for _ in range(max_steps):
             if snap.done:
                 break
@@ -82,13 +144,14 @@ def run_game(
                 observe(decision, result, nxt)
             snap = nxt
         else:
-            reason = "step_limit"
+            if not snap.done:
+                reason = "step_limit"
         end_game = getattr(agent, "end_game", None)
         if end_game is not None:
             # Agents that learn between games see the finished run before its footer is written,
             # and report what the learning cost so the run's total does too.
-            footer = RunFooter(final_snapshot=snap, steps=len(records), reason=reason)
-            overhead = end_game(Run(header=header, steps=records, footer=footer))
+            footer = RunFooter(final_snapshot=snap, steps=rec.steps, reason=reason)
+            overhead = end_game(Run(header=header, steps=[*prior_steps, *records], footer=footer))
         rec.close(snap, reason=reason, overhead_usage=overhead)
     return compute_metrics(load_run(out))
 

@@ -154,6 +154,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="civ6 only: play on from the game already open instead of loading a save",
     )
     run.add_argument(
+        "--continue",
+        dest="continue_run",
+        type=Path,
+        default=None,
+        metavar="RUN",
+        help="resume an unfinished run into the same RUN.jsonl file (with --backend civ6 --attach)",
+    )
+    run.add_argument(
         "--scenario",
         default="default",
         help=f"fake game: one of {', '.join(SCENARIOS)}; civ6: a scenario with a save",
@@ -310,6 +318,33 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--batch-episodes", type=int, default=16, help="ppo: games per update")
     train.add_argument("--out", type=Path, default=Path("models/ppo.npz"))
     train.add_argument("--curve", type=Path, default=None, help="default: <out>.curve.csv")
+    train.add_argument(
+        "--plot", type=Path, default=None, help="learning-curve SVG, default: <out>.curve.svg"
+    )
+    train.add_argument(
+        "--workers", type=int, default=1,
+        help="ppo: rollout processes (0: all but two cores); results do not depend on it",
+    )  # fmt: skip
+    train.add_argument(
+        "--rivals", default=None, metavar="MIX",
+        help="train against greedy and/or random rivals, e.g. greedy=2,random=1: the terminal "
+        "reward is per point of margin over the rival's score on the same game",
+    )  # fmt: skip
+    train.add_argument(
+        "--eval-every-updates", type=int, default=None,
+        help="ppo: evaluate on the held-out seeds every N updates (instead of --eval-every)",
+    )  # fmt: skip
+    train.add_argument(
+        "--checkpoint-dir", type=Path, default=None,
+        help="write resumable state and policy-<games>.npz here",
+    )  # fmt: skip
+    train.add_argument(
+        "--checkpoint-every", type=int, default=10, help="updates between checkpoints"
+    )
+    train.add_argument(
+        "--resume", action="store_true", help="continue from --checkpoint-dir/state.npz"
+    )
+    train.add_argument("--setup", default=None, help="fake-game setup, if the engine has one")
 
     ft = sub.add_parser(
         "finetune", help="LoRA-tune a small local model with MLX: sft, dagger, eval, data"
@@ -497,6 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         from napoleon.env import CivEnv
         from napoleon.fake import FakeCivGame
+        from napoleon.recording import inspect_resume
         from napoleon.runner import STUCK_LIMIT, run_episodes, run_game
 
         if args.setup != "default" and args.backend != "fake":
@@ -511,9 +547,34 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if args.turns is None:
             args.turns = setup.turns
+        if args.continue_run is not None:
+            if args.episodes > 1:
+                print("napoleon: --continue cannot be used with --episodes > 1", file=sys.stderr)
+                return 2
+            if args.out is not None and args.out.resolve() != args.continue_run.resolve():
+                print(
+                    "napoleon: --out and --continue must name the same file, or omit --out",
+                    file=sys.stderr,
+                )
+                return 2
+            try:
+                inspect_resume(args.continue_run)
+            except (OSError, ValueError) as exc:
+                print(f"napoleon: {exc}", file=sys.stderr)
+                return 2
+            if args.backend != "civ6":
+                print(
+                    "napoleon: --continue requires --backend civ6 --attach "
+                    "(there is no live game to attach to)",
+                    file=sys.stderr,
+                )
+                return 2
+            if not args.attach:
+                print("napoleon: --continue requires --attach", file=sys.stderr)
+                return 2
         tag = "" if args.setup == "default" else f"{args.setup}-"
         name = f"{args.backend}-{tag}{args.agent}-{args.scenario}-{args.seed}.jsonl"
-        out = args.out or Path("runs") / name
+        out = args.continue_run or args.out or Path("runs") / name
         backend: GameBackend
         if args.backend == "fake":
             try:
@@ -571,8 +632,9 @@ def main(argv: list[str] | None = None) -> int:
                 max_steps=args.max_steps,
                 # Live games run unattended for hours: don't let one refused action loop forever.
                 stuck_limit=STUCK_LIMIT if args.backend == "civ6" else None,
+                continue_run=args.continue_run is not None,
             )
-        except LLMError as exc:
+        except (LLMError, ValueError, OSError) as exc:
             print(f"napoleon: {exc}", file=sys.stderr)
             return 2
         print(json.dumps(_summary(m) | {"run_file": str(out)}, indent=2))
@@ -876,7 +938,7 @@ def build_agent(args: argparse.Namespace, client: LLMClient | None = None) -> Ag
 
 def _train(args: argparse.Namespace) -> int:
     try:
-        from napoleon.rl.train import PPOConfig, train, write_curve
+        from napoleon.rl.train import PPOConfig, parse_rival_mix, train, write_curve
     except ImportError:
         print("napoleon: training needs numpy: pip install -e '.[rl]'", file=sys.stderr)
         return 2
@@ -887,20 +949,36 @@ def _train(args: argparse.Namespace) -> int:
         batch_episodes=args.batch_episodes,
         **({"lr": args.lr} if args.lr else {}),
     )
-    result = train(
-        args.agent,
-        args.episodes,
-        args.scenario,
-        turns=args.turns,
-        eval_turns=args.eval_turns,
-        eval_seeds=parse_seeds(args.eval_seeds),
-        eval_every=args.eval_every,
-        seed=args.seed,
-        cfg=cfg,
-        alpha=args.lr or 0.003,
-        feature_version=args.features,
-        log=lambda line: print(line, file=sys.stderr, flush=True),
-    )
+    curve = args.curve or args.out.with_suffix(".curve.csv")
+    plot = args.plot or args.out.with_suffix(".curve.svg")
+    try:
+        rivals = parse_rival_mix(args.rivals) if args.rivals else None
+        result = train(
+            args.agent,
+            args.episodes,
+            args.scenario,
+            turns=args.turns,
+            eval_turns=args.eval_turns,
+            eval_seeds=parse_seeds(args.eval_seeds),
+            eval_every=args.eval_every,
+            eval_every_updates=args.eval_every_updates,
+            seed=args.seed,
+            cfg=cfg,
+            alpha=args.lr or 0.003,
+            log=lambda line: print(line, file=sys.stderr, flush=True),
+            workers=args.workers,
+            rivals=rivals,
+            setup=args.setup,
+            feature_version=args.features,
+            checkpoint_dir=args.checkpoint_dir,
+            checkpoint_every=args.checkpoint_every,
+            resume=args.resume,
+            curve_path=curve,
+            plot_path=plot,
+        )
+    except ValueError as exc:
+        print(f"napoleon: {exc}", file=sys.stderr)
+        return 2
     meta = {
         "kind": args.agent,
         "episodes": args.episodes,
@@ -909,12 +987,19 @@ def _train(args: argparse.Namespace) -> int:
         "train_turns": args.turns,
         "train_seed_base": 10_000,
         "config": cfg.model_dump(),
+        "rivals": rivals,
+        "setup": args.setup,
     }
     result.policy.save(args.out, meta)
-    curve = args.curve or args.out.with_suffix(".curve.csv")
     write_curve(result.curve, curve)
-    last = result.curve[-1]
-    print(json.dumps({"checkpoint": str(args.out), "curve": str(curve), "final": last}, indent=2))
+    summary = {
+        "checkpoint": str(args.out),
+        "curve": str(curve),
+        "plot": str(plot),
+        "episodes_per_second": round(result.episodes_per_second, 2),
+        "final": result.curve[-1],
+    }
+    print(json.dumps(summary, indent=2))
     return 0
 
 
