@@ -95,6 +95,7 @@ get right and the script only checks them.
    ```
    scripts/live-run.sh greedy    # step 1: runs/baseline/greedy-<UTC time>.log and .jsonl
    scripts/live-run.sh mastaba   # step 2: runs/mastaba/mastaba-<UTC time>.log and .jsonl, qwen3:8b
+   scripts/live-run.sh rl --checkpoint models/ppo.npz   # runs/rl/rl-<UTC time>.log and .jsonl
    ```
 
 `--dry-run` does the checks that need no game, prints the header and the exact command, and
@@ -102,6 +103,14 @@ stops (it does not connect to the game). Any other flag goes on to `napoleon run
 `scripts/live-run.sh greedy --seed 1` works; the script sets `--agent`, `--backend`, `--attach`,
 `--turns` and `--out` itself and refuses a command that changes the agent or the run file. Both use `--seed 0` by default. The seed is
 recorded but cannot change an open game.
+
+The `rl` agent needs `--checkpoint`. It uses no LLM, so there is no Ollama or GPU check and no
+GPU wait. The preflight loads the checkpoint (so a missing file or one trained with other
+features stops the run before it starts) and the header records its path and sha256.
+`pytest tests/test_rl_live.py` plays `models/ppo.npz` through a full game on the scripted
+stand-in; run it before a live night. The shipped policy was trained on the fake game, so it
+plays Civ VI badly (on the stand-in it founds one city in 30 turns and often ends the turn
+while blocked): the run shows the plumbing works, not that it plays well.
 
 Before it starts, the script stops with a message if:
 

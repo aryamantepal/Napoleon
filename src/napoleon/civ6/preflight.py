@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import platform
@@ -491,9 +492,10 @@ def make_header(
     civ6_mcp: str,
     started: datetime,
     dry_run: bool,
+    checkpoint: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The run header: one JSON-able dict, written at the top of the run log."""
-    return {
+    header: dict[str, Any] = {
         "header_version": HEADER_VERSION,
         "started_utc": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dry_run": dry_run,
@@ -522,6 +524,9 @@ def make_header(
         "python": platform.python_version(),
         "host": platform.node(),
     }
+    if checkpoint is not None:
+        header["checkpoint"] = dict(checkpoint)
+    return header
 
 
 def render_header(header: Mapping[str, Any]) -> str:
@@ -617,11 +622,21 @@ class Options:
     expected: Settings = CIVBENCH
 
 
+def checkpoint_info(path: Path) -> dict[str, Any]:
+    """An rl checkpoint's path and sha256, for the run header. Raises OSError or ValueError if
+    it is missing or cannot be loaded (including one trained with other features)."""
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    from napoleon.rl.policy import Policy
+
+    _, meta = Policy.load(path)
+    return {"path": str(path), "sha256": digest, "kind": meta.get("kind")}
+
+
 def resolve_model(agent: str, run_args: argparse.Namespace) -> tuple[str, str | None]:
     """The model name and endpoint a run will use. Greedy uses none."""
     from napoleon.llm import DEFAULT_BASE_URL, DEFAULT_MODEL
 
-    if agent == "greedy":
+    if agent in ("greedy", "rl"):  # no LLM, so no Ollama check and no GPU wait
         return "none", None
     model = run_args.model or os.environ.get("NAPOLEON_LLM_MODEL") or DEFAULT_MODEL
     base = run_args.base_url or os.environ.get("NAPOLEON_LLM_BASE_URL") or DEFAULT_BASE_URL
@@ -740,6 +755,19 @@ def preflight(
         else:
             ok("the GPU looks free")
 
+    # The rl checkpoint: it must load now, not hours into a run, and the header names it.
+    checkpoint: dict[str, Any] | None = None
+    if opts.agent == "rl":
+        if run_args.checkpoint is None:
+            fail("the rl agent needs --checkpoint models/x.npz")
+        else:
+            try:
+                checkpoint = checkpoint_info(Path(run_args.checkpoint))
+            except (OSError, ValueError, ImportError, KeyError) as exc:
+                fail(f"cannot load the rl checkpoint {run_args.checkpoint}: {exc}")
+            else:
+                ok(f"checkpoint {checkpoint['path']} loads (sha256 {checkpoint['sha256'][:12]})")
+
     # The game: attachable, and the settings.
     def report(evaluation: Evaluation) -> None:
         for check in evaluation.checks:
@@ -820,6 +848,7 @@ def preflight(
         civ6_mcp=civ6_mcp_version(),
         started=system.now(),
         dry_run=opts.dry_run,
+        checkpoint=checkpoint,
     )
     return not failures, header
 
@@ -846,7 +875,7 @@ def main(argv: Sequence[str] | None = None, system: System | None = None) -> int
         description="Checks before a live run, then the header for its log. Put the napoleon "
         "command after `--`.",
     )
-    parser.add_argument("--agent", choices=["greedy", "mastaba"], required=True)
+    parser.add_argument("--agent", choices=["greedy", "mastaba", "rl"], required=True)
     parser.add_argument("--log", type=Path, required=True, help="run log; the header goes first")
     parser.add_argument("--repo", type=Path, default=Path("."), help="the checkout to run from")
     parser.add_argument("--dry-run", action="store_true", help="no game, no log, no waiting")
