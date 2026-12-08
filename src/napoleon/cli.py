@@ -154,6 +154,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="civ6 only: play on from the game already open instead of loading a save",
     )
     run.add_argument(
+        "--continue",
+        dest="continue_run",
+        type=Path,
+        default=None,
+        metavar="RUN",
+        help="resume an unfinished run into the same RUN.jsonl file (with --backend civ6 --attach)",
+    )
+    run.add_argument(
         "--scenario",
         default="default",
         help=f"fake game: one of {', '.join(SCENARIOS)}; civ6: a scenario with a save",
@@ -524,6 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         from napoleon.env import CivEnv
         from napoleon.fake import FakeCivGame
+        from napoleon.recording import inspect_resume
         from napoleon.runner import STUCK_LIMIT, run_episodes, run_game
 
         if args.setup != "default" and args.backend != "fake":
@@ -538,9 +547,34 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if args.turns is None:
             args.turns = setup.turns
+        if args.continue_run is not None:
+            if args.episodes > 1:
+                print("napoleon: --continue cannot be used with --episodes > 1", file=sys.stderr)
+                return 2
+            if args.out is not None and args.out.resolve() != args.continue_run.resolve():
+                print(
+                    "napoleon: --out and --continue must name the same file, or omit --out",
+                    file=sys.stderr,
+                )
+                return 2
+            try:
+                inspect_resume(args.continue_run)
+            except (OSError, ValueError) as exc:
+                print(f"napoleon: {exc}", file=sys.stderr)
+                return 2
+            if args.backend != "civ6":
+                print(
+                    "napoleon: --continue requires --backend civ6 --attach "
+                    "(there is no live game to attach to)",
+                    file=sys.stderr,
+                )
+                return 2
+            if not args.attach:
+                print("napoleon: --continue requires --attach", file=sys.stderr)
+                return 2
         tag = "" if args.setup == "default" else f"{args.setup}-"
         name = f"{args.backend}-{tag}{args.agent}-{args.scenario}-{args.seed}.jsonl"
-        out = args.out or Path("runs") / name
+        out = args.continue_run or args.out or Path("runs") / name
         backend: GameBackend
         if args.backend == "fake":
             try:
@@ -598,8 +632,9 @@ def main(argv: list[str] | None = None) -> int:
                 max_steps=args.max_steps,
                 # Live games run unattended for hours: don't let one refused action loop forever.
                 stuck_limit=STUCK_LIMIT if args.backend == "civ6" else None,
+                continue_run=args.continue_run is not None,
             )
-        except LLMError as exc:
+        except (LLMError, ValueError, OSError) as exc:
             print(f"napoleon: {exc}", file=sys.stderr)
             return 2
         print(json.dumps(_summary(m) | {"run_file": str(out)}, indent=2))
