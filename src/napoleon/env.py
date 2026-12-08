@@ -24,6 +24,14 @@ class CivEnv:
         self._ready = False
         self.steps = 0
 
+    @classmethod
+    def fake(cls, setup: str = "default", **kwargs: int) -> CivEnv:
+        """An env over the fake game. ``setup="civbench"`` is the CivBench-scale game
+        (docs/fake-civbench.md); ``kwargs`` are ``FakeCivGame``'s ``radius`` and ``max_turns``."""
+        from napoleon.fake import FakeCivGame
+
+        return cls(FakeCivGame(setup=setup, **kwargs))
+
     def reset(self, scenario: str = "default", seed: int = 0) -> Snapshot:
         self.backend.reset(scenario, seed)
         self._ready = True
