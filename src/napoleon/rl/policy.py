@@ -20,18 +20,24 @@ from napoleon.rl import features as F
 
 class Policy:
     def __init__(
-        self, hidden: int = 32, value_hidden: int = 16, rng: np.random.Generator | None = None
+        self,
+        hidden: int = 32,
+        value_hidden: int = 16,
+        rng: np.random.Generator | None = None,
+        version: int = F.VERSION,
     ) -> None:
         rng = rng or np.random.default_rng(0)
+        self.version = version
+        dim = F.dim(version)
         self.hidden = hidden
         self.value_hidden = value_hidden
         p: dict[str, np.ndarray] = {}
         if hidden:
-            p["W1"] = rng.normal(0, 1 / np.sqrt(F.DIM), (F.DIM, hidden))
+            p["W1"] = rng.normal(0, 1 / np.sqrt(dim), (dim, hidden))
             p["b1"] = np.zeros(hidden)
             p["w2"] = rng.normal(0, 0.1, hidden)
         else:
-            p["w"] = np.zeros(F.DIM)
+            p["w"] = np.zeros(dim)
         p["V1"] = rng.normal(0, 1 / np.sqrt(F.STATE_DIM), (F.STATE_DIM, value_hidden))
         p["c1"] = np.zeros(value_hidden)
         p["v2"] = rng.normal(0, 0.1, value_hidden)
@@ -77,7 +83,7 @@ class Policy:
     def save(self, path: str | Path, meta: dict[str, Any]) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         meta = {**meta, "hidden": self.hidden, "value_hidden": self.value_hidden}
-        meta |= {"feature_version": F.VERSION, "feature_dim": F.DIM}
+        meta |= {"feature_version": self.version, "feature_dim": F.dim(self.version)}
         # Typed as Any because numpy's stub for savez lets mypy match **kwargs to ``allow_pickle``.
         arrays: dict[str, Any] = {"meta": np.array(json.dumps(meta)), **self.params}
         np.savez(path, **arrays)
@@ -86,9 +92,10 @@ class Policy:
     def load(cls, path: str | Path) -> tuple[Policy, dict[str, Any]]:
         with np.load(path, allow_pickle=False) as data:
             meta = json.loads(str(data["meta"]))
-            if meta.get("feature_version") != F.VERSION or meta.get("feature_dim") != F.DIM:
+            version = meta.get("feature_version")
+            if version not in F.SUPPORTED_VERSIONS or meta.get("feature_dim") != F.dim(version):
                 raise ValueError(f"{path}: trained with different features than this version")
-            policy = cls(meta["hidden"], meta["value_hidden"])
+            policy = cls(meta["hidden"], meta["value_hidden"], version=version)
             policy.params = {k: data[k] for k in policy.params}
         return policy, meta
 

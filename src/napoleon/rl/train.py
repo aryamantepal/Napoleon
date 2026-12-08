@@ -76,7 +76,7 @@ def play(
     for _ in range(max_steps):
         if snap.done:
             break
-        phi, state = F.step_features(snap)
+        phi, state = F.step_features(snap, policy.version)
         logp, p = segment_softmax(policy.logits(phi), np.array([0]), np.zeros(len(phi), dtype=int))
         if epsilon is None:
             a = int(rng.choice(len(p), p=p))
@@ -233,6 +233,7 @@ def train(
     max_steps_per_turn: int = 12,
     alpha: float = 0.003,
     log: Callable[[str], None] | None = None,
+    feature_version: int = F.VERSION,
 ) -> TrainResult:
     """Train ``agent`` ('ppo' or 'q') for ``episodes`` games. Returns the policy and a curve."""
     from napoleon.agents.rl import RLAgent
@@ -241,7 +242,7 @@ def train(
         raise ValueError(f"eval seeds must stay below the training seeds ({TRAIN_SEED_BASE})")
     cfg, reward = cfg or PPOConfig(), reward or Reward()
     rng = np.random.default_rng(seed)
-    policy = Policy(cfg.hidden if agent == "ppo" else 0, rng=rng)
+    policy = Policy(cfg.hidden if agent == "ppo" else 0, rng=rng, version=feature_version)
     opt = Adam(policy.params, cfg.lr)
     start, curve, done = time.time(), [], 0
     batch = cfg.batch_episodes if agent == "ppo" else 1
