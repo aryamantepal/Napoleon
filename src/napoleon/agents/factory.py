@@ -51,7 +51,7 @@ OPTIONS: dict[str, tuple[str, ...]] = {
         "cot",
         "stance",
     ),
-    "turnplan": ("max_retries", "max_tokens", "max_repairs", "stance", "lessons"),
+    "turnplan": ("max_retries", "max_tokens", "max_repairs", "stance", "lessons", "candidates"),
 }
 
 

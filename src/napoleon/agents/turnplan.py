@@ -9,17 +9,27 @@ ends with an implied ``end_turn``; if blockers keep the turn from ending, that i
 
 Every turn's plan, each repair, and the turn's totals (LLM calls, tokens, illegal orders) go to
 the run file as agent events: ``turn_plan``, ``plan_repair`` and ``turn_plan_turn``.
+
+With ``candidates=K`` (``--candidates K``, default 1) the same call asks for K plans, and a cheap
+scorer (``napoleon.agents.planscore``) picks the one to play from the snapshot alone, so it works
+on every backend. K plans in one call keeps the LLM calls per turn where they were: only the
+output grows, by about K times (a plan call's ``max_tokens`` grows with it). K independent calls
+would multiply calls and input tokens by K, and at a low temperature would return near copies.
+K=1 sends the same prompt and logs the same events as before. For K>1 a ``turn_plan_candidates``
+event comes before ``turn_plan`` (which holds the chosen plan), and ``turn_plan_turn`` gains
+``candidates`` and ``malformed``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
 from napoleon.agents.base import Decision
 from napoleon.agents.greedy import GreedyAgent
+from napoleon.agents.planscore import Scorer, best_index, score_orders
 from napoleon.agents.prompting import (
     GAME_RULES,
     STRATEGY,
@@ -47,6 +57,18 @@ last order, so do not add end_turn. Reply with one JSON object and nothing else:
 {"goal": "<one sentence>", "orders": [<action>, <action>, ...]}
 """
 
+CANDIDATES_FORMAT = """\
+Plan your whole turn at once, in {k} different ways. Each plan is a short goal for the turn and
+every order you want to give this turn, in the order to play them: one for each unit and city
+that needs one, plus research, civics and policies when asked. Copy each order from the legal
+actions. Make every plan complete on its own, and make the plans differ in approach, not in
+wording. Only one plan is played. Orders are played in order, so later orders may use tiles or
+units that earlier orders change; an order that is no longer legal when its turn comes will be
+put back to you. The turn ends after the last order, so do not add end_turn. Reply with one JSON
+object and nothing else:
+{{"plans": [{{"goal": "<one sentence>", "orders": [<action>, <action>, ...]}}, ...{k} plans]}}
+"""
+
 REPAIR_FORMAT = """\
 You are partway through playing a turn plan, and one order is not legal now. Give one legal
 action to play in its place, copied from the legal actions, that serves the turn's goal, or
@@ -67,6 +89,9 @@ class TurnStats:
     fallback: int = 0  # steps greedy played once the repair budget ran out
     rejected: int = 0  # played actions the game refused anyway
     errors: int = 0  # LLM calls that failed
+    k: int = 1  # plans asked for; the two counters below are logged only when it is above 1
+    candidates: int = 0  # usable plans the model gave
+    malformed: int = 0  # entries of its reply that were not plans
 
     def event(self) -> dict:
         u = self.usage
@@ -85,6 +110,7 @@ class TurnStats:
             "fallback": self.fallback,
             "rejected": self.rejected,
             "errors": self.errors,
+            **({"candidates": self.candidates, "malformed": self.malformed} if self.k > 1 else {}),
         }
 
 
@@ -97,7 +123,11 @@ class TurnPlan:
 def parse_plan(text: str) -> TurnPlan | None:
     """Read ``{"goal": ..., "orders": [...]}``. ``None`` when there is no orders list."""
     obj = extract_json(text)
-    if obj is None or not isinstance(obj.get("orders"), list):
+    return _plan_of(obj) if obj is not None else None
+
+
+def _plan_of(obj: dict) -> TurnPlan | None:
+    if not isinstance(obj.get("orders"), list):
         return None
     goal = obj.get("goal")
     orders: list[Action | dict | str] = []
@@ -107,6 +137,27 @@ def parse_plan(text: str) -> TurnPlan | None:
         except ValidationError:
             orders.append(raw if isinstance(raw, dict | str) else str(raw))
     return TurnPlan(goal if isinstance(goal, str) else "", orders)
+
+
+def parse_plans(text: str, limit: int) -> tuple[list[TurnPlan], int]:
+    """Read ``{"plans": [{"goal": ..., "orders": [...]}, ...]}``: the first ``limit`` usable
+    plans and the number of entries dropped as malformed. A reply with one plan in the
+    ``parse_plan`` shape counts as one candidate. ``([], 0)`` when there is no JSON object."""
+    obj = extract_json(text)
+    if obj is None:
+        return [], 0
+    if not isinstance(obj.get("plans"), list):
+        plan = parse_plan(text)
+        return ([plan], 0) if plan is not None else ([], 0)
+    plans: list[TurnPlan] = []
+    malformed = 0
+    for raw in obj["plans"]:
+        plan = _plan_of(raw) if isinstance(raw, dict) else None
+        if plan is None:
+            malformed += 1
+        else:
+            plans.append(plan)
+    return plans[:limit], malformed
 
 
 def _legal(order: object, legal: set[Action]) -> bool:
@@ -131,13 +182,19 @@ class TurnPlanPolicy:
         max_repairs: int = 10,
         stance: str = "none",
         lessons: LessonHook | None = None,
+        candidates: int = 1,
+        scorer: Scorer = score_orders,
     ) -> None:
+        if candidates < 1:
+            raise ValueError("candidates must be at least 1")
         self._client = client
         self.hook = lessons
         self.max_retries = max_retries
         self.max_tokens = max_tokens
         self.max_repairs = max_repairs
         self.stance = stance
+        self.candidates = candidates
+        self.scorer = scorer
         self._stance = stance_section(stance)  # rejects an unknown name
         self.greedy = GreedyAgent()
         self.reset(0)
@@ -149,7 +206,9 @@ class TurnPlanPolicy:
         return self._client
 
     def config(self) -> dict:
-        extra = {"lessons": self.hook.config()} if self.hook is not None else {}
+        extra: dict[str, Any] = {"lessons": self.hook.config()} if self.hook is not None else {}
+        if self.candidates > 1:
+            extra["candidates"] = self.candidates
         return {
             **extra,
             "model": self.client.model,
@@ -189,7 +248,7 @@ class TurnPlanPolicy:
             self._stats.rejected += 1
 
     def _begin_turn(self, snap: Snapshot, events: list[dict]) -> None:
-        self._stats = TurnStats(turn=snap.turn)
+        self._stats = TurnStats(turn=snap.turn, k=self.candidates)
         self._repairs = 0
         if self.hook is not None:
             found = self.hook.retrieve(snap)
@@ -205,7 +264,8 @@ class TurnPlanPolicy:
                         "text": self.lessons,
                     }
                 )
-        self.plan = self._make_plan(snap)
+        plans = self._make_plans(snap)
+        self.plan = self._choose(snap, plans, events)
         self._queue = list(self.plan.orders)
         self._stats.orders = len(self._queue)
         events.append(
@@ -261,9 +321,12 @@ class TurnPlanPolicy:
         shown = self.lessons if lessons is None else lessons
         return GAME_RULES + "\n" + STRATEGY + "\n" + fmt + self._stance + shown
 
+    def _plan_format(self) -> str:
+        return PLAN_FORMAT if self.candidates == 1 else CANDIDATES_FORMAT.format(k=self.candidates)
+
     def plan_messages(self, snap: Snapshot, lessons: str | None = None) -> list[dict[str, str]]:
         return [
-            {"role": "system", "content": self._system(PLAN_FORMAT, lessons)},
+            {"role": "system", "content": self._system(self._plan_format(), lessons)},
             {"role": "user", "content": render_snapshot(snap)},
         ]
 
@@ -281,25 +344,57 @@ class TurnPlanPolicy:
             {"role": "user", "content": render_snapshot(snap) + note},
         ]
 
-    def _make_plan(self, snap: Snapshot) -> TurnPlan:
+    def _make_plans(self, snap: Snapshot) -> list[TurnPlan]:
+        """The turn's candidate plans from one call (retried while none is usable)."""
         messages = self.plan_messages(snap)
         for _ in range(self.max_retries + 1):
-            text = self._complete(messages)
+            text = self._complete(messages, self.max_tokens * self.candidates)
             if text is None:
                 break
-            plan = parse_plan(text)
-            if plan is not None:
-                return plan
+            if self.candidates == 1:
+                plan = parse_plan(text)
+                plans = [plan] if plan is not None else []
+            else:
+                plans, malformed = parse_plans(text, self.candidates)
+                self._stats.malformed += malformed
+            if plans:
+                self._stats.candidates = len(plans)
+                return plans
             messages = [
                 *messages,
                 {"role": "assistant", "content": text},
                 {
                     "role": "user",
                     "content": 'That reply was rejected: no {"goal": ..., "orders": [...]} '
-                    "object found. Reply again with only the JSON object.",
+                    "object found. Reply again with only the JSON object."
+                    if self.candidates == 1
+                    else 'That reply was rejected: no {"plans": [{"goal": ..., "orders": [...]}]}'
+                    " object found. Reply again with only the JSON object.",
                 },
             ]
-        return TurnPlan("", [])  # no plan: every step of the turn goes through repair
+        return []  # no plan: every step of the turn goes through repair
+
+    def _choose(self, snap: Snapshot, plans: list[TurnPlan], events: list[dict]) -> TurnPlan:
+        """The plan to play: the only one, or the best-scoring of several (ties: the first)."""
+        if self.candidates == 1:
+            return plans[0] if plans else TurnPlan("", [])
+        if not plans:
+            return TurnPlan("", [])
+        scores = [self.scorer(snap, p.orders) for p in plans]
+        chosen = best_index(scores)
+        events.append(
+            {
+                "type": "turn_plan_candidates",
+                "turn": snap.turn,
+                "candidates": [
+                    {"goal": p.goal, "orders": len(p.orders), "score": round(sc, 4)}
+                    for p, sc in zip(plans, scores, strict=True)
+                ],
+                "malformed": self._stats.malformed,
+                "chosen": chosen,
+            }
+        )
+        return plans[chosen]
 
     def _repair(self, snap: Snapshot, order: object) -> tuple[Action | None, str | None]:
         text = self._complete(self.repair_messages(snap, order))
@@ -311,11 +406,15 @@ class TurnPlanPolicy:
         reply = parse_reply(text)
         return reply.action, reply.reasoning
 
-    def _complete(self, messages: list[dict[str, str]]) -> str | None:
+    def _complete(
+        self, messages: list[dict[str, str]], max_tokens: int | None = None
+    ) -> str | None:
         """One call. A failed call returns ``None`` unless it is the ``MAX_LLM_ERRORS``-th
         failure in a row: then the server is down and the run stops."""
         try:
-            reply = self.client.complete(messages, max_tokens=self.max_tokens)
+            reply = self.client.complete(
+                messages, max_tokens=self.max_tokens if max_tokens is None else max_tokens
+            )
         except LLMError:
             self._errors += 1
             self._stats.errors += 1

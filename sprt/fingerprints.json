@@ -104,6 +104,19 @@
       ],
       "fingerprint": "dc6c0c565decebaf"
     },
+    "turnplan": {
+      "agent": "turnplan",
+      "args": [],
+      "fingerprint": "1bbee398c09de13d"
+    },
+    "turnplan+candidates": {
+      "agent": "turnplan",
+      "args": [
+        "--candidates",
+        "3"
+      ],
+      "fingerprint": "93765217d4b22d4c"
+    },
     "voyager": {
       "agent": "voyager",
       "args": [],
