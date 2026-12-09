@@ -4,13 +4,17 @@
 (``GameOverview``, ``UnitInfo``, ``CityInfo``, ``TileInfo``, ``TechCivicStatus``,
 ``ProductionOption``) and answers actions with civ6-mcp-style result text. It plays a
 tiny, rule-light opening: units move, settlers found cities, research and production
-get set, and turns end. It is not a game; it exercises the translation and the
-action mapping end to end.
+get set, buildings, improvements and policies add city yields, and turns end. It is not a
+game; it exercises the translation and the action mapping end to end.
 """
 
 from __future__ import annotations
 
+from copy import deepcopy
 from types import SimpleNamespace as NS
+
+from napoleon.civ6.coords import offset_to_axial
+from napoleon.hexgrid import distance
 
 PLAYER = 0
 START = (10, 10)
@@ -43,6 +47,12 @@ PURCHASE_FACTOR = 2  # gold price of an item, per point of production cost
 START_GOLD = 10.0
 TRADE_CAPACITY = 1  # route slots the scripted player has
 TRADE_TURNS = 10  # turns a route runs before its trader is free again
+SIGHT = 2  # tiles a unit or a city sees, one more from a hill (with ``fog=True``)
+
+# What a city gains, per building, improvement on its land, or slotted policy.
+BUILDING_YIELDS = {"BUILDING_MONUMENT": ("culture", 2.0)}
+IMPROVEMENT_YIELDS = {"IMPROVEMENT_FARM": ("food", 1.0), "IMPROVEMENT_MINE": ("production", 1.0)}
+POLICY_YIELDS = {"POLICY_URBAN_PLANNING": ("production", 1.0)}
 
 
 def _feature(x: int, y: int) -> str | None:
@@ -61,10 +71,26 @@ def _terrain(x: int, y: int) -> str:
     return ("TERRAIN_GRASS", "TERRAIN_PLAINS", "TERRAIN_PLAINS_HILLS")[(x + 2 * y) % 3]
 
 
+def _sight(x: int, y: int) -> int:
+    return SIGHT + _terrain(x, y).endswith("HILLS")
+
+
+def _hex_distance(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return distance(offset_to_axial(*a), offset_to_axial(*b))
+
+
 class ScriptedSource:
-    def __init__(self, barbarian_at: tuple[int, int] | None = (12, 9)) -> None:
+    """``fog=True`` hides what no unit or city sees, as the game does: a map read lists only
+    tiles seen at some point, marks those out of sight now ``revealed``, and shows foreign
+    units only on tiles in sight. Without it every tile is always in sight."""
+
+    def __init__(
+        self, barbarian_at: tuple[int, int] | None = (12, 9), *, fog: bool = False
+    ) -> None:
         self.calls: list[tuple] = []
         self._barbarian_at = barbarian_at
+        self.fog = fog
+        self.revealed: set[tuple[int, int]] = set()
         self.saves = {"napoleon_default": "default"}
         self.advisor_calls: list[tuple[int, str]] = []
         self.district_target: dict[int, tuple[int, int]] = {}
@@ -125,6 +151,8 @@ class ScriptedSource:
         self.gold = START_GOLD
         self.routes: dict[int, tuple[int, int, int]] = {}  # trader index -> (x, y, turns left)
         self._next_unit = 3
+        self.revealed = set()
+        self._look()
         return f"Loaded {save_name}"
 
     # Reads -----------------------------------------------------------------------
@@ -153,7 +181,9 @@ class ScriptedSource:
         for u in self.units.values():
             if u.unit_type == "UNIT_BUILDER":
                 u.valid_improvements = self._valid_improvements(u)
-        return list(self.units.values())
+        # Copies, as civ6-mcp builds new dataclasses on every read: a caller that keeps an
+        # earlier read must not see later actions in it.
+        return deepcopy(list(self.units.values()))
 
     def _feature_at(self, x: int, y: int) -> str | None:
         return None if (x, y) in self.cleared else _feature(x, y)
@@ -171,7 +201,23 @@ class ScriptedSource:
         return [] if "MOUNTAIN" in terrain or "OCEAN" in terrain else ["IMPROVEMENT_FARM"]
 
     async def get_cities(self) -> tuple[list[NS], list[str]]:
-        return list(self.cities.values()), []
+        cities = deepcopy(list(self.cities.values()))
+        for c in cities:
+            for field, amount in self._bonuses(c):
+                setattr(c, field, getattr(c, field) + amount)
+        return cities, []
+
+    def _bonuses(self, city: NS) -> list[tuple[str, float]]:
+        """Yields a city gains from its buildings, its improved land and the slotted policies.
+        ``self.cities`` keeps the base yields; reads add these on top."""
+        out = [BUILDING_YIELDS[b] for b in city.buildings if b in BUILDING_YIELDS]
+        out += [
+            IMPROVEMENT_YIELDS[i]
+            for (x, y), i in self.improved.items()
+            if i in IMPROVEMENT_YIELDS and abs(city.x - x) <= 1 and abs(city.y - y) <= 1
+        ]
+        out += [POLICY_YIELDS[p] for p in self.slots if p in POLICY_YIELDS]
+        return out
 
     async def get_tech_civics(self) -> NS:
         def opts(rows: list[tuple[str, str, int]], field: str) -> list[NS]:
@@ -208,13 +254,38 @@ class ScriptedSource:
             )
         ]
 
+    def _in_sight(self) -> set[tuple[int, int]]:
+        """Tiles a unit or a city of the player sees now (every tile without fog)."""
+        if not self.fog:
+            return {(x, y) for x in range(MAP_W) for y in range(MAP_H)}
+        eyes = {(u.x, u.y) for u in self.units.values()} | {
+            (c.x, c.y) for c in self.cities.values()
+        }
+        out = set()
+        for ex, ey in eyes:
+            s = _sight(ex, ey)
+            for y in range(max(0, ey - s), min(MAP_H, ey + s + 1)):
+                for x in range(max(0, ex - s), min(MAP_W, ex + s + 1)):
+                    if _hex_distance((ex, ey), (x, y)) <= s:
+                        out.add((x, y))
+        return out
+
+    def _look(self) -> set[tuple[int, int]]:
+        """Reveal what is in sight now; return it."""
+        seen = self._in_sight()
+        self.revealed |= seen
+        return seen
+
     async def get_map_area(self, center_x: int, center_y: int, radius: int = 2) -> list[NS]:
+        # Like civ6-mcp's query: a square of offset coordinates, not a hex.
+        seen = self._look()
         out = []
         for y in range(center_y - radius, center_y + radius + 1):
             for x in range(center_x - radius, center_x + radius + 1):
-                if not (0 <= x < MAP_W and 0 <= y < MAP_H):
+                if not (0 <= x < MAP_W and 0 <= y < MAP_H) or (x, y) not in self.revealed:
                     continue
-                units = ["Barbarian WARRIOR"] if (x, y) == self._barbarian_at else None
+                visible = (x, y) in seen
+                units = ["Barbarian WARRIOR"] if visible and (x, y) == self._barbarian_at else None
                 out.append(
                     NS(
                         x=x,
@@ -228,7 +299,7 @@ class ScriptedSource:
                         improvement=self.improved.get((x, y)),
                         district=self.district_tiles.get((x, y)),
                         owner_id=self._owner(x, y),
-                        visibility="visible",
+                        visibility="visible" if visible else "revealed",
                         units=units,
                     )
                 )
@@ -244,7 +315,7 @@ class ScriptedSource:
                 gold_cost=PURCHASE_FACTOR * k if c in ("UNIT", "BUILDING") else -1,
             )
             for c, n, k in PRODUCTION
-            if n not in self.cities[city_id].districts
+            if n not in self.cities[city_id].districts and n not in self.cities[city_id].buildings
         ]
 
     async def check_game_over(self) -> None:
@@ -350,6 +421,7 @@ class ScriptedSource:
             return "Error: CANNOT_MOVE|Impassable"
         u.x, u.y = target_x, target_y
         u.moves_remaining -= 1
+        self._look()
         return f"MOVING_TO|{target_x},{target_y}"
 
     async def attack_unit(self, unit_index: int, target_x: int, target_y: int) -> str:

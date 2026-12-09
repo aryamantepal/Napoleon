@@ -12,9 +12,10 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from napoleon.civ6.backend import Civ6Backend
+from napoleon.civ6.profile import ReadProfiler
 
 READY_UNITS_LUA = """
 local me = Game.GetLocalPlayer()
@@ -501,8 +502,16 @@ def connect(
     port: int = 4318,
     max_turns: int | None = None,
     attach: bool = False,
+    incremental: bool = False,
+    verify: Literal["log", "raise"] | None = None,
+    profile_reads: bool = False,
 ) -> Civ6Backend:
-    """Open a FireTuner connection and return a ready-to-reset backend."""
+    """Open a FireTuner connection and return a ready-to-reset backend.
+
+    ``incremental`` and ``verify`` choose how the snapshot is refreshed after an action, and
+    ``profile_reads`` prints a timing line per read (see ``Civ6Backend`` and
+    ``napoleon.civ6.profile``).
+    """
     try:
         from civ_mcp import lua as lq
         from civ_mcp.connection import GameConnection
@@ -513,5 +522,17 @@ def connect(
     loop = asyncio.new_event_loop()
     conn = GameConnection(host=host, port=port)
     loop.run_until_complete(conn.connect())
-    source = LiveSource(GameState(GuardedConnection(conn)), lq)
-    return Civ6Backend(source, saves, max_turns=max_turns, loop=loop, attach=attach)
+    source: Any = LiveSource(GameState(GuardedConnection(conn)), lq)
+    profiler = ReadProfiler() if profile_reads else None
+    if profiler:
+        source = profiler.wrap(source)
+    return Civ6Backend(
+        source,
+        saves,
+        max_turns=max_turns,
+        loop=loop,
+        attach=attach,
+        incremental=incremental,
+        verify=verify,
+        profiler=profiler,
+    )
