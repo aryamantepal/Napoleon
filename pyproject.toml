@@ -19,6 +19,9 @@ mlx = ["mlx-lm>=0.20 ; sys_platform == 'darwin' and platform_machine == 'arm64'"
 # Real Civ VI. Pinned to the civ6-mcp commit the backend was checked against.
 civ6 = ["civ6-mcp @ git+https://github.com/lmwilki/civ6-mcp@b7b07ea ; python_version >= '3.12'"]
 
+# `napoleon clip`: GIF output (MP4 also needs ffmpeg on PATH).
+clip = ["pillow>=10.1"]
+
 [project.scripts]
 napoleon = "napoleon.cli:main"
 
@@ -52,7 +55,7 @@ no_implicit_reexport = true
 # Optional, Apple-silicon or game-only dependencies: skip them so results do not depend on
 # whether they are installed.
 [[tool.mypy.overrides]]
-module = ["mlx", "mlx.*", "mlx_lm", "mlx_lm.*", "civ_mcp", "civ_mcp.*"]
+module = ["mlx", "mlx.*", "mlx_lm", "mlx_lm.*", "civ_mcp", "civ_mcp.*", "PIL", "PIL.*"]
 follow_imports = "skip"
 ignore_missing_imports = true
 

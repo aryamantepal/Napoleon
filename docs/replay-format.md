@@ -124,3 +124,29 @@ runs' series overlaid (a tab per series) and a table of final score, cities, tec
 illegal-action rate, steps, model calls, tokens, cost and how each run ended. Each run is
 labeled with its agent, model, scenario and seed, so runs of the same scenario and seed
 with different agents read as the comparison. For a whole matrix use `napoleon sweep`.
+
+## Clips
+
+`napoleon clip RUN.jsonl --out clip.gif [--turns A-B] [--fps N]` draws the same frames as a
+GIF, one frame per turn (`--turns` takes `A-B`, `A-`, `-B` or `N`; the default is every turn
+at 8 per second). An `--out` ending in `.mp4` writes an MP4 instead and needs `ffmpeg` on PATH.
+The GIF needs Pillow only, the optional extra `clip` (`pip install -e '.[clip]'`). The command
+prints the frame count, the turn range, the frame size, the last frame's score and the file
+size as JSON. The replay JSON is not changed: clips read the frames and steps of
+`build_replay`.
+
+- **Frame.** A header strip with the turn, the score and the player's city count, the hex map,
+  and a strip with the agent's reasoning for the last step of the turn, cut to two lines. A
+  `turnplan` run shows its plan's goal there (`Plan: ...`, from the `turn_plan` agent event)
+  rather than the steps' `[plan]` text.
+- **Map.** Terrain colours as in the page, remembered tiles darkened, owned tiles tinted and
+  bordered in the owner's colour (the player blue, barbarians `63` near black, every other
+  owner one of six fixed colours), forests, jungle and marsh as dots, cities as squares with
+  their names, units as dots. Units of other civs have negative ids and are drawn like any
+  other unit.
+- **Size.** The camera is fixed for the whole clip: the hex size is chosen so every tile any
+  frame shows fits in 640 by 400 pixels, which a Standard-size map does at about 4 pixels per
+  hex. Frames use one 256-colour palette, so the GIF stores only what changed between turns.
+  A 330-turn Standard-size synthetic map whose fog flips at random every turn (worse than
+  a real game) came to 14 MB; the 69-turn live run `runs/overnight/greedy-dist-24.jsonl`
+  is 0.8 MB.

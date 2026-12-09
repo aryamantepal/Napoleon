@@ -535,6 +535,16 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--html", type=Path, default=None, help="default: <run>.replay.html")
     replay.add_argument("--no-html", action="store_true")
 
+    clip = sub.add_parser(
+        "clip", help="turn a run file into a GIF (or MP4 with ffmpeg), one frame per turn"
+    )
+    clip.add_argument("path", type=Path)
+    clip.add_argument(
+        "--out", type=Path, default=None, help="default: <run>.gif; .mp4 needs ffmpeg"
+    )
+    clip.add_argument("--turns", default=None, metavar="A-B", help="only these turns, for 50-80")
+    clip.add_argument("--fps", type=float, default=8.0, help="frames (turns) per second")
+
     fp = sub.add_parser(
         "fingerprint",
         help="hash each probe's behaviour (agent + flags) on fixed games; see docs/sprt.md",
@@ -956,6 +966,18 @@ def _main(argv: list[str] | None = None) -> int:
         replay = write_replay(args.path, out, html)
         files = {"replay": str(out)} | ({"html": str(html)} if html else {})
         print(json.dumps({"turns": len(replay["frames"]), "steps": len(replay["steps"])} | files))
+        return 0
+    if args.command == "clip":
+        from napoleon.clip import parse_turns, write_clip
+
+        out = args.out or args.path.with_suffix(".gif")
+        try:
+            turns = parse_turns(args.turns) if args.turns else (None, None)
+            info = write_clip(args.path, out, turns, args.fps)
+        except (ValueError, OSError) as exc:  # bad range, no Pillow or ffmpeg, not a run file
+            print(f"napoleon: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(info))
         return 0
     if args.command == "lessons":
         return _lessons(args)
