@@ -256,6 +256,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="voyager: skill library file (default runs/skills/library.json)",
     )
     sk.add_argument("--clear-skills", action="store_true", help="voyager: start with no skills")
+    sk.add_argument(
+        "--lessons",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="direct, react, turnplan: put lessons from this library (e.g. skills/) in the "
+        "prompt each turn; the run header records the library version (docs/lessons.md)",
+    )
+    sk.add_argument("--lessons-k", type=int, default=3, help="lessons shown per decision")
 
     c6 = sub.add_parser(
         "civ6-check",
@@ -608,7 +617,125 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="first record a maintainer waiver for this branch's engine change (docs/sprt.md)",
     )
+    _add_lessons_parser(sub)
     return parser
+
+
+def _add_lessons_parser(sub: Any) -> None:
+    ls = sub.add_parser(
+        "lessons",
+        help="post-game review into a versioned lesson library, its score log, and export",
+        description="Learn from live games without training. See docs/lessons.md.",
+    )
+    lsub = ls.add_subparsers(dest="lessons_command", required=True)
+
+    def lib(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--dir", type=Path, default=Path("skills"), help="library (default skills/)")
+
+    rv = lsub.add_parser("review", help="an LLM reads a run and adds 1-3 lessons as a new version")
+    rv.add_argument("run", type=Path)
+    rv.add_argument("--dry-run", action="store_true", help="print the lessons, store nothing")
+    rv.add_argument("--digest", action="store_true", help="print the digest and stop (no LLM)")
+    lib(rv)
+    _add_llm_options(rv)
+
+    lg = lsub.add_parser("log", help="add finished runs to the score log of their library version")
+    lg.add_argument("runs", type=Path, nargs="+")
+    lg.add_argument(
+        "--version", default=None, help="for runs played without --lessons (v0000: baseline)"
+    )
+    lib(lg)
+
+    st = lsub.add_parser("status", help="score per library version, every game, keep or revert")
+    st.add_argument("--turn", type=int, default=100, help="score read at this turn (default 100)")
+    st.add_argument("--scenario", default=None, help="further filter: games on this scenario")
+    st.add_argument(
+        "--backend",
+        default=None,
+        help="compare only games on this backend (fake, civ6, or all to pool them); "
+        "default: the backend of the latest logged game",
+    )
+    st.add_argument("--min-games", type=int, default=3)
+    st.add_argument("--json", action="store_true")
+    lib(st)
+
+    sh = lsub.add_parser("show", help="the lessons of a version (default: current)")
+    sh.add_argument("--version", default=None)
+    lib(sh)
+
+    rb = lsub.add_parser("rollback", help="publish a new version without VERSION's lessons")
+    rb.add_argument("version")
+    rb.add_argument("--reason", default="")
+    lib(rb)
+
+    ex = lsub.add_parser("export", help="(snapshot, plan, outcome) JSONL for later fine-tuning")
+    ex.add_argument("runs", type=Path, nargs="+")
+    ex.add_argument("--out", type=Path, required=True)
+    ex.add_argument("--format", choices=["raw", "sft", "kto"], default="raw")
+    ex.add_argument("--horizon", type=int, default=10, help="turns ahead for a turn's outcome")
+
+
+def _lessons(args: argparse.Namespace) -> int:
+    from napoleon.lessons import scores
+    from napoleon.lessons.export import export
+    from napoleon.lessons.library import LessonLibrary, LibraryError
+    from napoleon.lessons.review import ReviewError, digest_run, render_digest, review_run
+    from napoleon.recording import load_run
+
+    cmd = args.lessons_command
+    try:
+        if cmd == "export":
+            print(json.dumps(export(args.runs, args.out, args.format, args.horizon)))
+            return 0
+        library = LessonLibrary(args.dir)
+        if cmd == "review":
+            run = load_run(args.run)
+            if args.digest:
+                print(render_digest(digest_run(run)))
+                return 0
+            review = review_run(run, build_client(args), max_tokens=args.max_tokens)
+            out: dict[str, Any] = {
+                "run_id": review.digest.run_id,
+                "lessons": [lesson.model_dump(mode="json") for lesson in review.lessons],
+                "llm_calls": review.usage.calls,
+            }
+            if not args.dry_run:
+                v = library.add(review.lessons, note=f"review of {args.run}")
+                out |= {"version": v.version, "parent": v.parent}
+            print(json.dumps(out, indent=2))
+            return 0
+        if cmd == "log":
+            for path in args.runs:
+                e = scores.log_run(library, load_run(path), path, args.version)
+                print(
+                    json.dumps({"run_id": e.run_id, "version": e.version, "score_at": e.score_at})
+                )
+            return 0
+        if cmd == "status":
+            data = scores.status(library, args.turn, args.scenario, args.min_games, args.backend)
+            print(json.dumps(data, indent=2) if args.json else scores.render_status(data), end="")
+            return 0
+        if cmd == "show":
+            name = args.version or library.current
+            v = library.version(name)
+            print(
+                json.dumps(
+                    v.model_dump(mode="json")
+                    | {
+                        "texts": [
+                            lesson.model_dump(mode="json") for lesson in library.lessons(name)
+                        ]
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        v = library.rollback(args.version, args.reason)  # rollback
+        print(json.dumps(v.model_dump(mode="json"), indent=2))
+        return 0
+    except (LibraryError, ReviewError, LLMError, ValueError, OSError) as exc:
+        print(f"napoleon: {exc}", file=sys.stderr)
+        return 2
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -787,6 +914,8 @@ def main(argv: list[str] | None = None) -> int:
         files = {"replay": str(out)} | ({"html": str(html)} if html else {})
         print(json.dumps({"turns": len(replay["frames"]), "steps": len(replay["steps"])} | files))
         return 0
+    if args.command == "lessons":
+        return _lessons(args)
     if args.command == "fingerprint":
         return _fingerprint(args)
     if args.command == "sprt":
@@ -1011,18 +1140,30 @@ def build_agent(args: argparse.Namespace, client: LLMClient | None = None) -> Ag
 
     ``client`` replaces the one the arguments describe (fingerprints use a stand-in model)."""
     if args.agent not in LLM_AGENTS:
+        if getattr(args, "lessons", None) is not None:
+            raise ValueError(f"--lessons needs an LLM agent; {args.agent} has no prompt")
         return make_agent(args.agent, checkpoint=args.checkpoint, sample=args.sample)
+    hook = None
+    if getattr(args, "lessons", None) is not None:
+        from napoleon.lessons.library import LessonHook, LessonLibrary
+
+        hook = LessonHook(LessonLibrary(args.lessons), k=args.lessons_k)
     agent = make_agent(
         args.agent,
         client if client is not None else build_client(args),
         memory_path=args.memory,
         skills_path=args.skills,
         **_agent_options(args),
+        **({"lessons": hook} if hook is not None and args.agent == "turnplan" else {}),
     )
     if args.clear_memory and hasattr(agent, "memory"):
         agent.memory.clear()
     if args.clear_skills and hasattr(agent, "library"):
         agent.library.clear()
+    if hook is not None and args.agent != "turnplan":
+        from napoleon.lessons.library import LessonAgent
+
+        return LessonAgent(agent, hook)
     return agent
 
 
