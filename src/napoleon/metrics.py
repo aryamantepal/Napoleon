@@ -6,7 +6,9 @@ from statistics import median
 
 from pydantic import BaseModel
 
+from napoleon.followthrough import DEFAULT_WINDOW, FollowThrough, follow_through
 from napoleon.recording import Run
+from napoleon.rivalcheck import RivalCheckStats, rival_check_stats
 from napoleon.usage import Usage, total_usage
 
 Series = list[tuple[int, float]]
@@ -30,9 +32,14 @@ class RunMetrics(BaseModel):
     # Efficiency: how much acting and model use it takes to advance one game turn.
     actions_per_turn: float = 0.0
     calls_per_turn: float = 0.0
+    # Plan follow-through from the agent's diary intents; None when it kept no diary.
+    followthrough: FollowThrough | None = None
+    # Rival checks requested, done and right (--rival-check); None when the condition was off.
+    rival_check: RivalCheckStats | None = None
 
 
-def compute_metrics(run: Run) -> RunMetrics:
+def compute_metrics(run: Run, window: int = DEFAULT_WINDOW) -> RunMetrics:
+    """Metrics for one run. ``window`` is the follow-through window in turns."""
     snaps = run.turn_snapshots()
     if not snaps:
         raise ValueError("run has no snapshots")
@@ -62,6 +69,8 @@ def compute_metrics(run: Run) -> RunMetrics:
         cost_usd=usage.cost_usd,
         actions_per_turn=len(run.steps) / per_turn,
         calls_per_turn=usage.calls / per_turn,
+        followthrough=follow_through(run, window),
+        rival_check=rival_check_stats(run),
     )
 
 

@@ -25,6 +25,7 @@ class FakeSetup:
     pace: float  # multiplier on tech, civic, production and growth costs
     tree_ends_game: bool  # finishing the whole tech tree ends the game (a fake-game victory)
     scenarios: tuple[str, ...]
+    opt_in: tuple[str, ...] = ()  # playable by name, but left out of default lists and sweeps
 
 
 DEFAULT = FakeSetup(
@@ -36,6 +37,7 @@ DEFAULT = FakeSetup(
     pace=1.0,
     tree_ends_game=True,
     scenarios=("default", "bad_opening", "skirmish"),
+    opt_in=("snowball",),
 )
 
 # Civ VI Standard map: 106 x 66 = 6996 tiles; a hex disc of radius 48 has 7057. 8 players
