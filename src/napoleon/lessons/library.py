@@ -278,7 +278,12 @@ class LessonAgent:
         if ids == self._shown:
             return decision
         self._shown = ids
-        event = {"kind": "lessons", "version": self.hook.version, "ids": list(ids)}
+        event = {
+            "type": "lessons",
+            "version": self.hook.version,
+            "ids": list(ids),
+            "text": self.inner.lessons,  # type: ignore[attr-defined]
+        }
         return Decision(
             decision.action, decision.reasoning, decision.usage, (*decision.events, event)
         )

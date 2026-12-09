@@ -90,6 +90,26 @@ def log_run(
     return entry
 
 
+def comparable(
+    log: list[ScoreEntry], names: tuple[str | None, ...], backend: str | None, scenario: str | None
+) -> tuple[list[ScoreEntry], str | None]:
+    """The games to compare, and the backend they are on. Fake-game and live scores are not
+    comparable, so unless ``backend`` is given (``"all"`` pools them) only the backend of the
+    most recently logged game of ``names`` is kept. ``scenario`` narrows further."""
+    if backend is None:
+        recent = [e for e in log if e.version in names]
+        backend = recent[-1].backend if recent else None
+    if backend == "all":
+        backend = None
+    keep = [
+        e
+        for e in log
+        if (backend is None or e.backend == backend)
+        and (scenario is None or e.scenario == scenario)
+    ]
+    return keep, backend
+
+
 @dataclass(frozen=True)
 class Summary:
     version: str
@@ -138,18 +158,20 @@ def judge(
     min_games: int = 3,
     z: float = 1.0,
     scenario: str | None = None,
+    backend: str | None = None,
 ) -> Judgement:
     """Keep or revert ``version`` by its games' mean score at ``turn`` against its parent's.
 
     Revert when the mean is lower by more than ``z`` standard errors of the difference
     (Welch). ``z`` defaults to 1, a deliberately loose bar: with few games a strict test would
     never revert anything, and a reverted lesson costs little. Undecided until both sides
-    have ``min_games`` games that reached ``turn``."""
+    have ``min_games`` games that reached ``turn``. Only games on one backend are compared
+    (see ``comparable``)."""
     v = library.version(version)
-    log = [e for e in entries(library) if scenario is None or e.scenario == scenario]
-    this = summarize(log, version, turn)
     # A rollback is judged against the version it undid; anything else against its parent.
     base_name = v.reverts or v.parent
+    log, _ = comparable(entries(library), (version, base_name), backend, scenario)
+    this = summarize(log, version, turn)
     if base_name is None:
         return Judgement(
             version, None, turn, "keep", "the empty library is the baseline", this, None
@@ -178,13 +200,23 @@ def judge(
 
 
 def status(
-    library: LessonLibrary, turn: int = 100, scenario: str | None = None, min_games: int = 3
+    library: LessonLibrary,
+    turn: int = 100,
+    scenario: str | None = None,
+    min_games: int = 3,
+    backend: str | None = None,
 ) -> dict:
-    """Every version with its games and verdict, as plain data (for JSON or a table)."""
-    log = [e for e in entries(library) if scenario is None or e.scenario == scenario]
+    """Every version with its games and verdict, as plain data (for JSON or a table).
+
+    Games are filtered to one backend, by default that of the latest logged game."""
+    log, backend = comparable(
+        entries(library), tuple(v.version for v in library.versions()), backend, scenario
+    )
     rows = []
     for v in library.versions():
-        j = judge(library, v.version, turn=turn, min_games=min_games, scenario=scenario)
+        j = judge(
+            library, v.version, turn=turn, min_games=min_games, scenario=scenario, backend=backend
+        )
         rows.append(
             {
                 "version": v.version,
@@ -214,13 +246,20 @@ def status(
                 ],
             }
         )
-    return {"turn": turn, "scenario": scenario, "min_games": min_games, "versions": rows}
+    return {
+        "turn": turn,
+        "scenario": scenario,
+        "backend": backend,
+        "min_games": min_games,
+        "versions": rows,
+    }
 
 
 def render_status(data: dict) -> str:
     turn = data["turn"]
     lines = [
         f"Score at turn {turn} per library version"
+        + (f", backend {data['backend']}" if data["backend"] else "")
         + (f", scenario {data['scenario']}" if data["scenario"] else "")
         + ". Few games make these noisy: read the n and SD before the mean.",
         f"{'version':8} {'lessons':>7} {'games':>5} {'n@T':>4} {'mean':>7} {'sd':>6}  verdict",

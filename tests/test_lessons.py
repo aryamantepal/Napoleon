@@ -7,6 +7,7 @@ from stubs import PickLegal, chat_server
 
 from napoleon.agents.direct import DirectAgent
 from napoleon.agents.greedy import GreedyAgent
+from napoleon.agents.turnplan import TurnPlanPolicy
 from napoleon.cli import main
 from napoleon.env import CivEnv
 from napoleon.fake import FakeCivGame
@@ -182,7 +183,7 @@ def test_lesson_agent_puts_lessons_in_the_prompt_and_records_the_version(tmp_pat
     run = load_run(out)
     assert run.header.config["lessons"]["version"] == "v0001"
     assert run.header.agent == "direct"
-    events = [e for s in run.steps for e in s.agent_events if e["kind"] == "lessons"]
+    events = [e for s in run.steps for e in s.agent_events if e["type"] == "lessons"]
     assert events and events[0]["ids"] == ["r-1"]
     assert scores.run_version(run) == "v0001"
 
@@ -195,14 +196,14 @@ def test_lesson_agent_refuses_agents_without_a_prompt_slot(tmp_path):
 # Score log and keep-or-revert -------------------------------------------------------
 
 
-def _entry(lib, run_id, version, score, turn=10):
+def _entry(lib, run_id, version, score, turn=10, backend="fake"):
     path = lib.root / "scores.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     e = scores.ScoreEntry(
         run_id=run_id,
         version=version,
         run_file=f"{run_id}.jsonl",
-        backend="fake",
+        backend=backend,
         scenario="default",
         agent="direct",
         first_turn=1,
@@ -252,6 +253,27 @@ def test_judge_keeps_reverts_or_waits(tmp_path):
     assert "noisy" in text and "w0" in text
 
 
+def test_scores_are_compared_within_one_backend(tmp_path):
+    lib = LessonLibrary(tmp_path)
+    lib.add([lesson("a", 1)])
+    for i, s in enumerate([100, 104, 98]):
+        _entry(lib, f"fb{i}", EMPTY, s)
+        _entry(lib, f"fn{i}", "v0001", s)
+    for i, s in enumerate([20, 24, 18]):  # live games, far lower, logged last
+        _entry(lib, f"lb{i}", EMPTY, s, backend="civ6")
+    for i, s in enumerate([22, 21, 25]):
+        _entry(lib, f"ln{i}", "v0001", s, backend="civ6")
+    j = scores.judge(lib, "v0001", turn=10)  # the latest games are live
+    assert j.verdict == "keep" and j.this.n == 3 and j.this.mean == pytest.approx(22.67, abs=0.01)
+    assert scores.judge(lib, "v0001", turn=10, backend="fake").this.mean == pytest.approx(
+        100.67, abs=0.01
+    )
+    assert scores.judge(lib, "v0001", turn=10, backend="all").this.n == 6
+    data = scores.status(lib, turn=10)
+    assert data["backend"] == "civ6" and "backend civ6" in scores.render_status(data)
+    assert all(g["backend"] == "civ6" for r in data["versions"] for g in r["runs"])
+
+
 def test_judge_keeps_a_small_dip_inside_the_noise(tmp_path):
     lib = LessonLibrary(tmp_path)
     lib.add([lesson("a", 1)])
@@ -285,7 +307,7 @@ def test_export_formats(tmp_path, runs, fmt):
     elif fmt == "sft":
         roles = [m["role"] for m in rows[0]["messages"]]
         assert roles == ["system", "user", "assistant"]
-        assert json.loads(rows[0]["messages"][-1]["content"])["plan"]
+        assert json.loads(rows[0]["messages"][-1]["content"])["action"]
     else:
         assert {type(r["label"]) for r in rows} == {bool}
         assert rows[0]["completion"][0]["role"] == "assistant"
@@ -336,3 +358,37 @@ def test_cli_lessons_refuses_a_non_llm_agent(tmp_path, capsys):
     argv = ["run", "--agent", "greedy", "--turns", "2", "--out", str(tmp_path / "x.jsonl")]
     assert main([*argv, "--lessons", str(tmp_path)]) == 2
     assert "needs an LLM agent" in capsys.readouterr().err
+
+
+def test_turnplan_takes_lessons_and_exports_its_own_prompt(tmp_path):
+    lib = LessonLibrary(tmp_path / "skills")
+    lib.add([lesson("r", 1, "Found the capital on turn one with the settler.")])
+    plan = json.dumps({"goal": "grow", "orders": [{"type": "end_turn"}]})
+    client = ScriptedClient(lambda m: plan if "whole turn" in m[0]["content"] else REPLY)
+    agent = TurnPlanPolicy(client, lessons=LessonHook(lib))
+    out = play(tmp_path, agent=agent, turns=4)
+    assert "Found the capital on turn one" in client.calls[0][0]["content"]
+    run = load_run(out)
+    assert run.header.config["lessons"]["version"] == "v0001"
+    events = [e for s in run.steps for e in s.agent_events if e["type"] == "lessons"]
+    assert events and events[0]["ids"] == ["r-1"] and "Found the capital" in events[0]["text"]
+    rec = next(iter(turn_records(run)))
+    assert "Found the capital" in rec["lessons"] and rec["turn_plan"]["goal"] == "grow"
+    sft = tmp_path / "tp.jsonl"
+    export([out], sft, "sft")
+    row = json.loads(sft.read_text().splitlines()[0])
+    system = row["messages"][0]["content"]
+    assert "Plan your whole turn" in system and "Found the capital" in system
+    assert json.loads(row["messages"][-1]["content"]) == {
+        "goal": "grow",
+        "orders": [{"type": "end_turn"}],
+    }
+    assert row["meta"]["lessons"] == rec["lessons"]
+
+
+def test_kto_label_compares_within_a_turn_bucket(tmp_path, runs):
+    out = tmp_path / "k.jsonl"
+    info = export(runs, out, "kto")
+    assert info["bucket_medians"]
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert {r["label"] for r in rows} == {True, False}

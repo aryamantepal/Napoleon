@@ -14,6 +14,7 @@ the run file as agent events: ``turn_plan``, ``plan_repair`` and ``turn_plan_tur
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ValidationError
 
@@ -30,6 +31,9 @@ from napoleon.llm import LLMClient, LLMError, extract_json, make_client
 from napoleon.schema import Action, EndTurn, Snapshot, StepResult, parse_action
 from napoleon.stance import stance_section
 from napoleon.usage import Usage
+
+if TYPE_CHECKING:
+    from napoleon.lessons.library import LessonHook
 
 MAX_LLM_ERRORS = 3  # failed calls in a row before the error stops the run
 
@@ -126,8 +130,10 @@ class TurnPlanPolicy:
         max_tokens: int = 4096,
         max_repairs: int = 10,
         stance: str = "none",
+        lessons: LessonHook | None = None,
     ) -> None:
         self._client = client
+        self.hook = lessons
         self.max_retries = max_retries
         self.max_tokens = max_tokens
         self.max_repairs = max_repairs
@@ -143,7 +149,9 @@ class TurnPlanPolicy:
         return self._client
 
     def config(self) -> dict:
+        extra = {"lessons": self.hook.config()} if self.hook is not None else {}
         return {
+            **extra,
             "model": self.client.model,
             "max_retries": self.max_retries,
             "max_tokens": self.max_tokens,
@@ -159,6 +167,8 @@ class TurnPlanPolicy:
         self._repairs = 0
         self._step_usage = Usage()
         self._errors = 0
+        self.lessons = ""  # lessons text in this turn's plan prompt
+        self._shown: tuple[str, ...] = ()
 
     # Playing -------------------------------------------------------------------------------
 
@@ -181,6 +191,20 @@ class TurnPlanPolicy:
     def _begin_turn(self, snap: Snapshot, events: list[dict]) -> None:
         self._stats = TurnStats(turn=snap.turn)
         self._repairs = 0
+        if self.hook is not None:
+            found = self.hook.retrieve(snap)
+            self.lessons = self.hook.render(found)
+            ids = tuple(lesson.id for lesson in found)
+            if ids != self._shown:
+                self._shown = ids
+                events.append(
+                    {
+                        "type": "lessons",
+                        "version": self.hook.version,
+                        "ids": list(ids),
+                        "text": self.lessons,
+                    }
+                )
         self.plan = self._make_plan(snap)
         self._queue = list(self.plan.orders)
         self._stats.orders = len(self._queue)
@@ -233,12 +257,13 @@ class TurnPlanPolicy:
 
     # LLM calls -----------------------------------------------------------------------------
 
-    def _system(self, fmt: str) -> str:
-        return GAME_RULES + "\n" + STRATEGY + "\n" + fmt + self._stance
+    def _system(self, fmt: str, lessons: str | None = None) -> str:
+        shown = self.lessons if lessons is None else lessons
+        return GAME_RULES + "\n" + STRATEGY + "\n" + fmt + self._stance + shown
 
-    def plan_messages(self, snap: Snapshot) -> list[dict[str, str]]:
+    def plan_messages(self, snap: Snapshot, lessons: str | None = None) -> list[dict[str, str]]:
         return [
-            {"role": "system", "content": self._system(PLAN_FORMAT)},
+            {"role": "system", "content": self._system(PLAN_FORMAT, lessons)},
             {"role": "user", "content": render_snapshot(snap)},
         ]
 

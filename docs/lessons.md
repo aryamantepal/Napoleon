@@ -56,9 +56,10 @@ library version once, so a game uses one version throughout.
 
 `LessonAgent` wraps any agent with a `lessons` prompt slot (`direct`, `react`) and fills it
 before each decision; `napoleon run --lessons DIR` does this. The run header's config gets
-`lessons: {dir, version, k}`, and a step's agent events get `{"kind": "lessons", ...}` when
-the shown lessons change. A new policy (such as #98's `TurnPlanPolicy`) calls the hook
-itself and puts the text where its prompt wants it.
+`lessons: {dir, version, k}`, and a step's agent events get `{"type": "lessons", "version", "ids", "text"}` when
+the shown lessons change (`text` is what the prompt got). `TurnPlanPolicy` takes the hook
+itself (`--agent turnplan --lessons skills/`): each turn it puts the lessons in the plan
+prompt and logs the same `lessons` event.
 
 ## Keep or revert (`napoleon.lessons.scores`)
 
@@ -73,21 +74,31 @@ with its parent's (a rollback: with the version it undid). It says:
 One standard error is a loose bar on purpose: with a handful of games a strict test never
 fires, and a wrongly reverted lesson costs little. `status` prints n, mean and SD next to
 every verdict, and lists every game, so the noise is in plain view. Rollbacks are a manual
-call (`napoleon lessons rollback`); nothing reverts automatically. Compare games on the same
-scenario (`--scenario`).
+call (`napoleon lessons rollback`); nothing reverts automatically. Fake-game and live scores
+are not comparable, so only games on one backend (read from the run header) enter a mean: by
+default the backend of the latest logged game, or choose with `--backend fake|civ6`
+(`--backend all` pools them, which you rarely want). `--scenario` narrows further; compare
+games on the same scenario.
 
 ## Export (`napoleon.lessons.export`)
 
-One record per turn: the turn-start snapshot, the plan (every order of the turn with its
-reasoning and whether the game took it), and the outcome (score now, `--horizon` turns
-later, the gain, the final score and how the game ended), plus the run id and library
-version. Formats:
+One raw record per turn: the turn-start snapshot, the plan (every order of the turn with its
+reasoning and whether the game took it), the lessons text shown at the turn's first decision
+(`lessons`, when the run logged it), and the outcome (score now, `--horizon` turns later,
+the gain, the final score and how the game ended), plus the run id and library version.
+Formats:
 
 - `raw`: the record itself.
-- `sft`: the direct agent's system and user messages for the snapshot, with the turn's
-  accepted orders as the assistant reply.
+- `sft`: chat messages, paired so the reply answers the prompt. A turn played by the turnplan
+  agent is one example: its plan prompt (with the lessons shown) and its plan (goal and
+  orders) as the reply. For other agents the prompt asks for one action, so an example pairs
+  the prompt for a step's own snapshot with that step's action. Run files store a full
+  snapshot only on a turn's first step, so later steps are not exported.
 - `kto`: the same prompt and reply, labelled desirable when the turn's gain is above the
-  export's median. Two plans from the same state are rare in real games, so unpaired labels
+  median gain of the turns in the same 25-turn bucket of the export. Score gain rises with
+  game phase, so a single median would mostly separate early turns from late ones. The label
+  is experimental: the gain belongs to the whole turn, not one action, and a small bucket's
+  median is noisy. Two plans from the same state are rare in real games, so unpaired labels
   (KTO-style) fit better than DPO pairs.
 
 ## Tests

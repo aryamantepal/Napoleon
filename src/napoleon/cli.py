@@ -237,8 +237,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         metavar="DIR",
-        help="direct, react: put lessons from this library (e.g. skills/) in the prompt each "
-        "turn; the run header records the library version (docs/lessons.md)",
+        help="direct, react, turnplan: put lessons from this library (e.g. skills/) in the "
+        "prompt each turn; the run header records the library version (docs/lessons.md)",
     )
     sk.add_argument("--lessons-k", type=int, default=3, help="lessons shown per decision")
 
@@ -570,7 +570,13 @@ def _add_lessons_parser(sub: Any) -> None:
 
     st = lsub.add_parser("status", help="score per library version, every game, keep or revert")
     st.add_argument("--turn", type=int, default=100, help="score read at this turn (default 100)")
-    st.add_argument("--scenario", default=None)
+    st.add_argument("--scenario", default=None, help="further filter: games on this scenario")
+    st.add_argument(
+        "--backend",
+        default=None,
+        help="compare only games on this backend (fake, civ6, or all to pool them); "
+        "default: the backend of the latest logged game",
+    )
     st.add_argument("--min-games", type=int, default=3)
     st.add_argument("--json", action="store_true")
     lib(st)
@@ -628,7 +634,7 @@ def _lessons(args: argparse.Namespace) -> int:
                 )
             return 0
         if cmd == "status":
-            data = scores.status(library, args.turn, args.scenario, args.min_games)
+            data = scores.status(library, args.turn, args.scenario, args.min_games, args.backend)
             print(json.dumps(data, indent=2) if args.json else scores.render_status(data), end="")
             return 0
         if cmd == "show":
@@ -1054,21 +1060,26 @@ def build_agent(args: argparse.Namespace, client: LLMClient | None = None) -> Ag
         if getattr(args, "lessons", None) is not None:
             raise ValueError(f"--lessons needs an LLM agent; {args.agent} has no prompt")
         return make_agent(args.agent, checkpoint=args.checkpoint, sample=args.sample)
+    hook = None
+    if getattr(args, "lessons", None) is not None:
+        from napoleon.lessons.library import LessonHook, LessonLibrary
+
+        hook = LessonHook(LessonLibrary(args.lessons), k=args.lessons_k)
     agent = make_agent(
         args.agent,
         client if client is not None else build_client(args),
         memory_path=args.memory,
         skills_path=args.skills,
         **_agent_options(args),
+        **({"lessons": hook} if hook is not None and args.agent == "turnplan" else {}),
     )
     if args.clear_memory and hasattr(agent, "memory"):
         agent.memory.clear()
     if args.clear_skills and hasattr(agent, "library"):
         agent.library.clear()
-    if getattr(args, "lessons", None) is not None:
-        from napoleon.lessons.library import LessonAgent, LessonHook, LessonLibrary
+    if hook is not None and args.agent != "turnplan":
+        from napoleon.lessons.library import LessonAgent
 
-        hook = LessonHook(LessonLibrary(args.lessons), k=args.lessons_k)
         return LessonAgent(agent, hook)
     return agent
 
