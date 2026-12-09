@@ -39,13 +39,19 @@ from napoleon.schema import (
 T = TypeVar("T")
 
 # The starting saves ``--backend civ6`` loads by scenario unless ``--save`` says otherwise
-# (docs/civ6-live-setup.md). ``ground_control`` is CivBench's Ground Control start, a copy of
-# civ6-mcp's evals/saves/0A_GROUND_CONTROL.Civ6Save, so results line up with its leaderboard.
+# (docs/civ6-live-setup.md). The last three are CivBench's scenarios, each a copy of a save in
+# civ6-mcp's evals/saves/, so results line up with its leaderboard: ``ground_control`` is
+# 0A_GROUND_CONTROL, ``snowflake`` is 0B_SNOWFLAKE and ``cry_havoc`` is 0C_CRY_HAVOC.
+# TODO(#96): napoleon_snowflake and napoleon_cry_havoc must be copied into the game's save folder
+# by hand (docs/civ6-live-setup.md), and all three need Gathering Storm, which this Mac lacks.
+# No live run has loaded either of them yet.
 DEFAULT_SAVES: dict[str, str] = {
     "default": "napoleon_default",
     "bad_opening": "napoleon_bad_desert",
     "bad_neighbor": "napoleon_bad_neighbor",
     "ground_control": "napoleon_ground_control",
+    "snowflake": "napoleon_snowflake",
+    "cry_havoc": "napoleon_cry_havoc",
 }
 GROUND_CONTROL_TURNS = 330  # CivBench's turn budget at Quick speed
 

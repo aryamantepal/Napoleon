@@ -13,6 +13,7 @@ import pytest
 
 from napoleon.civ6.preflight import (
     CIVBENCH,
+    CIVBENCH_SCENARIOS,
     GAME_SEED_KEY,
     GameFacts,
     Options,
@@ -20,6 +21,7 @@ from napoleon.civ6.preflight import (
     Runner,
     System,
     evaluate,
+    expected_settings,
     git_state,
     gpu_status,
     has_listener,
@@ -116,6 +118,48 @@ def test_matching_settings_pass_without_warnings():
 def test_a_different_setting_is_a_mismatch(changes: dict[str, str], name: str):
     result = evaluate(with_lines(**changes), CIVBENCH, napoleon_turns=330)
     assert [c.name for c in result.mismatches] == [name]
+
+
+def test_civbench_scenarios_are_chosen_by_name_and_others_get_the_general_settings():
+    assert set(CIVBENCH_SCENARIOS) == {"ground_control", "snowflake", "cry_havoc"}
+    assert expected_settings("default") == CIVBENCH
+    gc = expected_settings("ground_control")
+    assert gc.leader == "LEADER_HAMMURABI"
+    assert gc.difficulty == CIVBENCH.difficulty and gc.map_size == CIVBENCH.map_size
+    havoc = expected_settings("cry_havoc")
+    assert (havoc.difficulty, havoc.map_size) == ("DIFFICULTY_IMMORTAL", "MAPSIZE_TINY")
+
+
+def test_a_scenario_checks_the_leader_too():
+    gc = CIVBENCH_SCENARIOS["ground_control"]
+    assert not evaluate(GOOD, gc, napoleon_turns=330).mismatches
+    other = parse_probe([*GOOD_LINES, "LEADER|LEADER_GILGAMESH"])
+    assert [c.name for c in evaluate(other, gc, napoleon_turns=330).mismatches] == ["leader"]
+    # The general settings take any leader.
+    assert not evaluate(other, CIVBENCH, napoleon_turns=330).mismatches
+
+
+SNOWFLAKE_LINES = [
+    "DIFFICULTY|DIFFICULTY_KING",
+    "MAPSCRIPT|Whatever.lua",
+    "MAPSIZE|MAPSIZE_SMALL",
+    "SPEED|GAMESPEED_QUICK",
+    "TURNLIMIT|330",
+    "TURN|1",
+    "LEADER|LEADER_SEONDEOK",
+]
+
+
+def test_snowflakes_unknown_map_script_is_reported_but_never_a_mismatch():
+    result = evaluate(
+        parse_probe(SNOWFLAKE_LINES), CIVBENCH_SCENARIOS["snowflake"], napoleon_turns=330
+    )
+    assert not result.mismatches
+    assert {c.name: c.status for c in result.checks}["map_script"] == "unknown"
+    assert len(result.warnings) == 1 and "whatever" in result.warnings[0]
+    pangaea = parse_probe([*SNOWFLAKE_LINES, "DIFFICULTY|DIFFICULTY_PRINCE"])
+    result = evaluate(pangaea, CIVBENCH_SCENARIOS["snowflake"], napoleon_turns=330)
+    assert [c.name for c in result.mismatches] == ["difficulty"]
 
 
 def test_map_script_matches_whatever_the_path_and_case():
@@ -423,6 +467,39 @@ def test_a_good_greedy_setup_passes_and_the_game_connection_is_used_once():
     assert header["command"].startswith("PYTHONPATH=/repo/src /v/bin/python -m napoleon.cli run")
     assert "--agent greedy --turns 330" in header["command"]
     assert header["started_utc"] == "2026-12-06T12:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "leader", "difficulty", "size"),
+    [
+        ("ground_control", "LEADER_HAMMURABI", "DIFFICULTY_PRINCE", "MAPSIZE_STANDARD"),
+        ("cry_havoc", "LEADER_GILGAMESH", "DIFFICULTY_IMMORTAL", "MAPSIZE_TINY"),
+        ("snowflake", "LEADER_SEONDEOK", "DIFFICULTY_KING", "MAPSIZE_SMALL"),
+    ],
+)
+def test_the_commands_civbench_scenario_sets_what_the_game_is_checked_against(
+    scenario: str, leader: str, difficulty: str, size: str
+):
+    m = Machine()
+    ok, header, said = go(m, extra=["--scenario", scenario])
+    assert f"[info] checking the game against CivBench's {scenario} scenario" in said
+    assert header["settings"]["scenario"] == scenario
+    assert header["settings"]["expected"]["leader"] == leader
+    # GOOD is a Ground Control game: the other two scenarios refuse it.
+    assert ok == (scenario == "ground_control")
+    m.game = [
+        f"DIFFICULTY|{difficulty}",
+        "MAPSCRIPT|Pangaea.lua",
+        f"MAPSIZE|{size}",
+        "SPEED|GAMESPEED_QUICK",
+        "TURNLIMIT|330",
+        "TURN|1",
+        f"LEADER|{leader}",
+    ]
+    ok, header, said = go(m, extra=["--scenario", scenario])
+    assert ok, said
+    if scenario == "snowflake":
+        assert header["settings"]["checks"]["map_script"] == "unknown"
 
 
 def test_civ_not_running_or_port_closed_stops_before_connecting():
