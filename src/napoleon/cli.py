@@ -13,7 +13,7 @@ from napoleon.agents import AGENTS, LLM_AGENTS
 from napoleon.agents.base import Agent
 from napoleon.agents.factory import make_agent
 from napoleon.backend import GameBackend
-from napoleon.fake import SCENARIOS, SETUPS
+from napoleon.fake import OPT_IN_SCENARIOS, SCENARIOS, SETUPS
 from napoleon.llm import API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MODEL, LLMClient, LLMError
 from napoleon.stance import STANCE_NAMES
 
@@ -170,7 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--scenario",
         default="default",
-        help=f"fake game: one of {', '.join(SCENARIOS)}; civ6: a scenario with a save",
+        help=f"fake game: one of {', '.join(SCENARIOS)}, or {', '.join(OPT_IN_SCENARIOS)} "
+        "(a rival that expands fast); civ6: a scenario with a save",
     )
     run.add_argument("--seed", type=int, default=0)
     run.add_argument(
@@ -266,7 +267,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sweep.add_argument("--agents", nargs="+", choices=sorted(AGENTS), required=True)
     sweep.add_argument(
-        "--scenarios", nargs="+", choices=SCENARIOS, default=["default", "bad_opening"]
+        "--scenarios",
+        nargs="+",
+        choices=(*SCENARIOS, *OPT_IN_SCENARIOS),
+        default=["default", "bad_opening"],
     )
     sweep.add_argument(
         "--seeds", nargs="+", default=["0", "1", "2"], help="seeds, or ranges like 0-4"
@@ -295,6 +299,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=STANCE_NAMES,
         default=["none"],
         help="strategy stances to compare, for example none aggressive (LLM agents only)",
+    )
+    sweep.add_argument(
+        "--rag-k",
+        type=int,
+        default=10,
+        metavar="K",
+        help="K of RAG@K in the summary: turns a diary intent has to be carried out (10)",
     )
 
     demos = sub.add_parser(
@@ -445,9 +456,28 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="aggregate the run files in a directory into tables")
     report.add_argument("path", type=Path)
     report.add_argument("--out", type=Path, default=None, help="default: the same directory")
+    report.add_argument(
+        "--rag-k",
+        "--followthrough-window",
+        dest="rag_k",
+        type=int,
+        default=10,
+        metavar="K",
+        help="K of RAG@K: turns a diary intent has to be carried out (default 10; CivBench "
+        "also reports 5 and 20)",
+    )
 
     metrics = sub.add_parser("metrics", help="print metrics for a recorded run")
     metrics.add_argument("path", type=Path)
+    metrics.add_argument(
+        "--rag-k",
+        "--followthrough-window",
+        dest="rag_k",
+        type=int,
+        default=10,
+        metavar="K",
+        help="K of RAG@K (default 10)",
+    )
 
     compare = sub.add_parser("compare", help="overlay several run files on one HTML page")
     compare.add_argument("paths", type=Path, nargs="+")
@@ -796,14 +826,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         from napoleon.sweep import write_report
 
-        summary, out = write_report(args.path, args.out)
+        summary, out = write_report(args.path, args.out, args.rag_k)
         print((out / "summary.md").read_text(encoding="utf-8"))
         return 0 if summary else 1
     if args.command == "metrics":
         from napoleon.metrics import compute_metrics
         from napoleon.recording import load_run
 
-        print(json.dumps(_summary(compute_metrics(load_run(args.path))), indent=2))
+        metrics = compute_metrics(load_run(args.path), args.rag_k)
+        print(json.dumps(_summary(metrics), indent=2))
         return 0
     if args.command == "compare":
         from napoleon.replay import write_compare
@@ -1199,7 +1230,7 @@ def _sweep(args: argparse.Namespace) -> int:
         shots=args.shots,
         stances=args.stances,
     )
-    summary, _ = write_report(out)
+    summary, _ = write_report(out, window=args.rag_k)
     print((out / "summary.md").read_text(encoding="utf-8"))
     failed = [r for r in results if r.error]
     for r in failed:
@@ -1221,6 +1252,8 @@ def _summary(m: RunMetrics) -> dict[str, Any]:
         "input_tokens": m.input_tokens,
         "output_tokens": m.output_tokens,
         "cost_usd": round(m.cost_usd, 6),
+        "followthrough": None if m.followthrough is None else m.followthrough.summary(),
+        "rival_check": None if m.rival_check is None else m.rival_check.summary(),
     }
 
 

@@ -49,6 +49,8 @@ from napoleon.schema import (
 )
 
 SCENARIOS = ("default", "bad_opening", "skirmish")
+# Playable by name on the default setup, but not in any default scenario list or sweep.
+OPT_IN_SCENARIOS = ("snowball",)
 
 TERRAIN_YIELDS: dict[str, Yields] = {
     "grassland": Yields(food=2),
@@ -241,6 +243,9 @@ BARBARIAN_FIRST_TURN = 8
 BARBARIAN_EVERY = 10
 MAX_BARBARIANS = 2
 RIVAL_EXPANDS_EVERY = 20
+# Snowball: the default start, but the rival founds a city every 5 turns instead of every 20,
+# so an agent that ignores it falls behind on score (issue #55).
+RIVAL_EXPANSION = {"snowball": 5}  # scenario -> turns between rival cities
 
 # Skirmish: a city and three warriors against barbarian waves. Waves start on turn 2 and
 # arrive every 3 turns, up to 4 alive at once; two barbarians are already camped near the
@@ -366,16 +371,17 @@ class FakeCivGame:
     # GameBackend -----------------------------------------------------------------
 
     def reset(self, scenario: str, seed: int) -> None:
-        if scenario not in self.setup.scenarios:
+        allowed = (*self.setup.scenarios, *self.setup.opt_in)
+        if scenario not in allowed:
             raise ValueError(
-                f"unknown scenario {scenario!r}; choose from {self.setup.scenarios}"
+                f"unknown scenario {scenario!r}; choose from {allowed}"
                 + ("" if self.setup is DEFAULT else f" (setup {self.setup.name})")
             )
         self.scenario = scenario
         self._snapshot: Snapshot | None = None
         self.rng = random.Random(f"{scenario}:{seed}")
         self.turn = 1
-        self.gold = 10.0 if scenario == "default" else 0.0
+        self.gold = 10.0 if scenario in ("default", "snowball") else 0.0
         self._bought: set[int] = set()  # cities that bought something this turn
         self.rival_scores = dict.fromkeys(self.rivals, 0)
         self.kills = 0
@@ -571,7 +577,7 @@ class FakeCivGame:
         rival = self._new_city(self.RIVAL, rival_at, name="Carthage")
         rival.population = 3
 
-        if self.scenario == "default":
+        if self.scenario in ("default", "snowball"):
             start = origin
             for c in [start, *neighbors(start)]:
                 if self.terrain[c] in IMPASSABLE:
@@ -1339,7 +1345,8 @@ class FakeCivGame:
         return events
 
     def _rival_phase(self) -> list[str]:
-        if self.turn % RIVAL_EXPANDS_EVERY != 0:
+        every = RIVAL_EXPANSION.get(self.scenario, RIVAL_EXPANDS_EVERY)
+        if self.turn % every != 0:
             return []
         events: list[str] = []
         for rid in self.rivals:
@@ -1353,7 +1360,7 @@ class FakeCivGame:
                 continue
             spot = self.rng.choice(sorted(spots, key=lambda c: (c.q, c.r)))
             civ = self._civ(rid)
-            self._new_city(rid, spot, name=f"{civ} {self.turn // RIVAL_EXPANDS_EVERY + 1}")
+            self._new_city(rid, spot, name=f"{civ} {self.turn // every + 1}")
             self.rival_scores[rid] += 5
             if rid in self.met:
                 events.append(f"{civ} founded a new city")
