@@ -65,6 +65,8 @@ the game (Quick speed, Small map, Prince) and save on turn 1 with the settler un
 | `bad_opening` | `napoleon_bad_desert` | Settler on desert or tundra, no fresh water nearby |
 | `bad_neighbor` | `napoleon_bad_neighbor` | An aggressive AI one or two cities away |
 | `ground_control` | `napoleon_ground_control` | CivBench's Ground Control start, see below |
+| `snowflake` | `napoleon_snowflake` | CivBench's Snowflake start, see below. TODO(#96): never loaded |
+| `cry_havoc` | `napoleon_cry_havoc` | CivBench's Cry Havoc start, see below. TODO(#96): never loaded |
 
 These names are the defaults (`napoleon.civ6.DEFAULT_SAVES`), so `--save` is only needed to
 load something else. The seed is recorded with each run but does not change a save. For seed variety, keep
@@ -103,6 +105,13 @@ stops (it does not connect to the game). Any other flag goes on to `napoleon run
 `scripts/live-run.sh greedy --seed 1` works; the script sets `--agent`, `--backend`, `--attach`,
 `--turns` and `--out` itself and refuses a command that changes the agent or the run file. Both use `--seed 0` by default. The seed is
 recorded but cannot change an open game.
+
+To play one of CivBench's scenarios, load its save (see
+[below](#comparable-runs-civbenchs-scenarios)) and name it: `scripts/live-run.sh greedy
+--scenario snowflake`. The preflight then checks the game against that scenario's settings
+(`CIVBENCH_SCENARIOS` in `napoleon.civ6.preflight`) instead of the general ones above, and also
+checks the leader. The header records the scenario under `settings.scenario`. Any other
+scenario name gets the general settings and any leader.
 
 The `rl` agent needs `--checkpoint`. It uses no LLM, so there is no Ollama or GPU check and no
 GPU wait. The preflight loads the checkpoint (so a missing file or one trained with other
@@ -179,38 +188,61 @@ base game. If the header shows `?` for one, the read failed: check `PROBE_LUA` i
 `napoleon.civ6.preflight` against the game and write what you find here. The map seed's key is
 a guess, so the header records every key tried under `seeds.probed`.
 
-## Comparable runs: CivBench's Ground Control
+## Comparable runs: CivBench's scenarios
 
 For results that line up with [CivBench's leaderboard](https://civ6-mcp.lwilko.com), use its
-Ground Control scenario (Wilkinson, [arXiv:2609.02459](https://arxiv.org/abs/2609.02459)).
-Napoleon's first live sessions, after the checks below pass on a throwaway save, should be on
-this start.
+three scenarios (Wilkinson, [arXiv:2609.02459](https://arxiv.org/abs/2609.02459)): Ground
+Control, Snowflake and Cry Havoc. Napoleon's first live sessions, after the checks below pass on
+a throwaway save, should be on Ground Control. Passing all three is the goal of #96.
 
 1. From a civ6-mcp checkout at the pinned commit (`dd20190`), copy its saves into the game's
    save folder: `uv run python scripts/install_saves.py`. This installs
-   `evals/saves/0A_GROUND_CONTROL.Civ6Save`, among others.
-2. In that folder, copy `0A_GROUND_CONTROL.Civ6Save` to `napoleon_ground_control.Civ6Save`. The
-   files are identical, so the map is CivBench's. Alternatively skip the copy and pass
-   `--save ground_control=0A_GROUND_CONTROL`. The save folder is
+   `evals/saves/0A_GROUND_CONTROL.Civ6Save`, `0B_SNOWFLAKE.Civ6Save` and `0C_CRY_HAVOC.Civ6Save`.
+2. In that folder, copy each save to Napoleon's name for it. The files are identical, so the map
+   is CivBench's. Alternatively skip the copy and pass `--save SCENARIO=<civ6-mcp name>`, for
+   example `--save snowflake=0B_SNOWFLAKE`. The save folder is
    `~/Library/Application Support/Sid Meier's Civilization VI/Saves/Single/` on macOS and
    `%USERPROFILE%\Documents\My Games\Sid Meier's Civilization VI\Saves\Single\` on Windows.
-3. Play CivBench's turn budget:
+
+   | Scenario | civ6-mcp save | Napoleon's copy |
+   |---|---|---|
+   | `ground_control` | `0A_GROUND_CONTROL.Civ6Save` | `napoleon_ground_control.Civ6Save` |
+   | `snowflake` | `0B_SNOWFLAKE.Civ6Save` | `napoleon_snowflake.Civ6Save` |
+   | `cry_havoc` | `0C_CRY_HAVOC.Civ6Save` | `napoleon_cry_havoc.Civ6Save` |
+
+   TODO(#96): this Mac's save folder has none of them yet, and no live game has loaded
+   Snowflake or Cry Havoc. All three saves need Gathering Storm (their headers list it, and
+   most leaders in them come from the expansions), and this Mac has the base game only, so
+   none of them will load until it is installed.
+3. Play CivBench's turn budget, loading the save:
 
    ```
-   napoleon run --backend civ6 --scenario ground_control --turns 330 --agent direct --turn-log
+   napoleon run --backend civ6 --scenario snowflake --turns 330 --agent direct --turn-log
    ```
 
-The settings come from civ6-mcp's `evals/scenarios.py`:
+   Or load the save in the game by hand and play on from it with the checks and run header:
+   `scripts/live-run.sh greedy --scenario snowflake`.
 
-| Setting | Value |
-|---|---|
-| Civilization | Babylon (Hammurabi) |
-| Map | Pangaea, Standard |
-| Difficulty | Prince |
-| Speed and length | Quick, 330 turns, Ancient era start |
-| Opponents | Korea (Seondeok), Scotland (Robert the Bruce), Australia (John Curtin), Japan (Hojo Tokimune), Rome (Trajan), Mapuche (Lautaro), Netherlands (Wilhelmina) |
-| Victory | all types enabled |
-| Rules | Gathering Storm, barbarians on, default city-states, no game modes |
+The settings come from civ6-mcp's `evals/scenarios.py` and `evals/saves/README.md`. All three
+are Quick speed, 330 turns, Ancient era start, Gathering Storm rules, barbarians on, default
+city-states and no game modes.
+
+| | Ground Control | Snowflake | Cry Havoc |
+|---|---|---|---|
+| Civilization | Babylon (Hammurabi) | Korea (Seondeok) | Sumeria (Gilgamesh) |
+| Map | Pangaea, Standard | Six-Armed Snowflake, Small | Pangaea, Tiny |
+| Difficulty | Prince | King | Immortal |
+| Opponents | Korea (Seondeok), Scotland (Robert the Bruce), Australia (John Curtin), Japan (Hojo Tokimune), Rome (Trajan), Mapuche (Lautaro), Netherlands (Wilhelmina) | Macedon (Alexander), Aztec (Montezuma), Scythia (Tomyris), Brazil (Pedro II), Kongo (Mvemba a Nzinga) | Korea (Seondeok), Brazil (Pedro II), Canada (Wilfrid Laurier) |
+| Victory | all types | domination only | all types |
+| Blind spot tested | tempo awareness | strategic reframing | difficulty context |
+
+The preflight (`--scenario NAME`) checks difficulty, map script, map size, speed, turn limit
+and leader against this table. Two things are not checked yet:
+
+- TODO(#96): Snowflake's map script. Its file name is not among the save's readable strings, so
+  the preflight reports it as unknown, with the name the game gave, instead of checking it.
+  After the first load, put the name from the run header in `CIVBENCH_SCENARIOS`.
+- TODO(#96): Snowflake's victory types (domination only). Nothing reads them from the game yet.
 
 What is comparable: the map, civilization, opponents, difficulty and turn budget are the same.
 So are the final score, the victory type and turn, and whether a game reaches an ending. What

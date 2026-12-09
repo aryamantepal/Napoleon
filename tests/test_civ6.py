@@ -185,9 +185,8 @@ def _connect_scripted(monkeypatch):
 
     def connect(saves, port=4318, max_turns=None, attach=False):
         source = ScriptedSource()
-        source.saves = {name: "default" for name in DEFAULT_SAVES.values()} | {
-            "0A_GROUND_CONTROL": "default"
-        }
+        civbench = ("0A_GROUND_CONTROL", "0B_SNOWFLAKE", "0C_CRY_HAVOC")
+        source.saves = {name: "default" for name in (*DEFAULT_SAVES.values(), *civbench)}
         seen["saves"], seen["source"] = dict(saves), source
         return Civ6Backend(source, saves, max_turns=max_turns, attach=attach)
 
@@ -213,6 +212,31 @@ def test_civ6_runs_ground_control_from_the_default_save_table(monkeypatch, tmp_p
         == 0
     )
     assert ("load_game_save", "0A_GROUND_CONTROL") in seen["source"].calls
+
+
+@pytest.mark.parametrize(
+    ("scenario", "save", "civbench_save"),
+    [
+        ("snowflake", "napoleon_snowflake", "0B_SNOWFLAKE"),
+        ("cry_havoc", "napoleon_cry_havoc", "0C_CRY_HAVOC"),
+    ],
+)
+def test_civ6_runs_snowflake_and_cry_havoc_from_the_default_save_table(
+    monkeypatch, tmp_path, scenario, save, civbench_save
+):
+    """#96: CivBench's other two scenarios load like ground_control: Napoleon's name for the
+    save by default, civ6-mcp's own name with --save. Scripted: no real save has loaded yet."""
+    from napoleon.cli import main
+
+    seen = _connect_scripted(monkeypatch)
+    out = tmp_path / f"{scenario}.jsonl"
+    args = ["run", "--backend", "civ6", "--scenario", scenario, "--agent", "greedy"]
+    args += ["--turns", "2", "--out", str(out)]
+    assert main(args) == 0
+    assert seen["saves"][scenario] == save
+    assert ("load_game_save", save) in seen["source"].calls
+    assert main([*args, "--save", f"{scenario}={civbench_save}"]) == 0
+    assert ("load_game_save", civbench_save) in seen["source"].calls
 
 
 def _with_builder():

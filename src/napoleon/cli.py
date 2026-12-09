@@ -151,7 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="SCENARIO=SAVE",
         help="civ6 only: the save to load for a scenario (repeatable); defaults in "
-        "napoleon.civ6.DEFAULT_SAVES, including ground_control (CivBench's Ground Control)",
+        "napoleon.civ6.DEFAULT_SAVES, including CivBench's ground_control, snowflake and cry_havoc",
     )
     run.add_argument("--port", type=int, default=4318, help="civ6 only: FireTuner port")
     run.add_argument(

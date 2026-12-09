@@ -18,6 +18,9 @@
 #   --wait-limit-min N mastaba: give up waiting for the GPU after N minutes (default 720)
 #   --poll-s N         mastaba: seconds between GPU checks while waiting (default 60)
 #
+# For a CivBench scenario, load its save and pass --scenario ground_control, snowflake or
+# cry_havoc: the checks then use that scenario's settings and leader (docs/civ6-live-setup.md).
+#
 # rl needs --checkpoint: the header records its path and sha256. It uses no LLM or GPU, so it
 # never waits for the GPU. Play the checkpoint on the scripted stand-in first:
 # `pytest tests/test_rl_live.py`.

@@ -2,7 +2,8 @@
 
 The script runs ``python -m napoleon.civ6.preflight`` before it starts ``napoleon run``. This
 module checks that the game is up and attachable, that its settings are the ones the run
-claims (CivBench's Prince, Pangaea, Standard, Quick, 330 turns), that nothing else holds the
+claims (CivBench's Prince, Pangaea, Standard, Quick, 330 turns, or one of its three scenarios
+when the command names it with ``--scenario``), that nothing else holds the
 single FireTuner connection, that the commit is clean and, for an LLM agent, that the shared
 GPU is free. It then writes the run header that goes at the top of the run log.
 
@@ -48,10 +49,11 @@ class Settings:
     does not matter."""
 
     difficulty: str
-    map_script: str  # lowercase script name without the .lua
+    map_script: str | None  # lowercase script name without the .lua; None: not known yet
     map_size: str
     speed: str
     turn_limit: int
+    leader: str | None = None  # None: any leader
 
 
 CIVBENCH = Settings(
@@ -61,6 +63,48 @@ CIVBENCH = Settings(
     speed="GAMESPEED_QUICK",
     turn_limit=330,
 )
+
+# CivBench's three scenarios (civ6-mcp's evals/scenarios.py at dd20190), checked when the napoleon
+# command has ``--scenario NAME``. The leaders are the type names in civ6-mcp's saves; the leader
+# stands in for the civilization, whose type name (Babylon's is CIVILIZATION_BABYLON_STK in the
+# save) has not been read from a live game.
+CIVBENCH_SCENARIOS: dict[str, Settings] = {
+    "ground_control": Settings(
+        difficulty="DIFFICULTY_PRINCE",
+        map_script="pangaea",
+        map_size="MAPSIZE_STANDARD",
+        speed="GAMESPEED_QUICK",
+        turn_limit=330,
+        leader="LEADER_HAMMURABI",
+    ),
+    # TODO(#96): the Six-Armed Snowflake map script's file name is not in 0B_SNOWFLAKE's
+    # readable strings and no live game has loaded it, so map_script is not checked yet. Load
+    # the save, read MAPSCRIPT from the run header, and put it here. Snowflake also enables
+    # domination victory only, which nothing checks yet.
+    "snowflake": Settings(
+        difficulty="DIFFICULTY_KING",
+        map_script=None,
+        map_size="MAPSIZE_SMALL",
+        speed="GAMESPEED_QUICK",
+        turn_limit=330,
+        leader="LEADER_SEONDEOK",
+    ),
+    "cry_havoc": Settings(
+        difficulty="DIFFICULTY_IMMORTAL",
+        map_script="pangaea",
+        map_size="MAPSIZE_TINY",
+        speed="GAMESPEED_QUICK",
+        turn_limit=330,
+        leader="LEADER_GILGAMESH",
+    ),
+}
+
+
+def expected_settings(scenario: str) -> Settings:
+    """What a run of ``scenario`` must be played on: a CivBench scenario's own settings, or
+    CivBench's general ones for any other scenario name."""
+    return CIVBENCH_SCENARIOS.get(scenario, CIVBENCH)
+
 
 # Run in the InGame state (civ6-mcp's execute_write), which has Locale, GameInfo and the
 # configuration tables. It only reads. Each value is read on its own so one bad API prints
@@ -219,9 +263,18 @@ def evaluate(facts: GameFacts, expected: Settings, *, napoleon_turns: int) -> Ev
         "difficulty", expected.difficulty, facts.difficulty, facts.difficulty == expected.difficulty
     )
     got_script = facts.map_script if facts.map_script == UNKNOWN else _script_name(facts.map_script)
-    add("map_script", expected.map_script, got_script, got_script == expected.map_script)
+    if expected.map_script is None:
+        checks.append(Check("map_script", UNKNOWN, got_script, "unknown"))
+        warnings.append(
+            f"map_script is not checked: this scenario's script name is not known yet (the "
+            f"game has {got_script}; record it in CIVBENCH_SCENARIOS)"
+        )
+    else:
+        add("map_script", expected.map_script, got_script, got_script == expected.map_script)
     add("map_size", expected.map_size, facts.map_size, facts.map_size == expected.map_size)
     add("speed", expected.speed, facts.speed, facts.speed == expected.speed)
+    if expected.leader is not None:
+        add("leader", expected.leader, facts.leader, facts.leader == expected.leader)
 
     limit = _int(facts.turn_limit)
     if limit is None or limit == 0:
@@ -250,7 +303,7 @@ def evaluate(facts: GameFacts, expected: Settings, *, napoleon_turns: int) -> Ev
     elif turn is not None and turn > 1:
         warnings.append(f"attaching mid-game: the game is at turn {turn}, not turn 1")
     for check in checks:
-        if check.status == "unknown":
+        if check.status == "unknown" and check.expected != UNKNOWN:
             warnings.append(
                 f"{check.name} could not be read from the game; wanted {check.expected}"
             )
@@ -506,6 +559,7 @@ def make_header(
         "model_digest": model_digest,
         "llm_base_url": base_url,
         "settings": {
+            "scenario": run_args.scenario,
             "expected": asdict(expected),
             "game": {k: v for k, v in asdict(facts).items() if k != "seeds"},
             "napoleon_turns": run_args.turns,
@@ -621,7 +675,7 @@ class Options:
     poll_s: float = 60.0
     repo: Path = Path(".")
     src: Path = Path("src")
-    expected: Settings = CIVBENCH
+    expected: Settings | None = None  # None: from the command's --scenario (expected_settings)
 
 
 def checkpoint_info(path: Path) -> dict[str, Any]:
@@ -656,6 +710,9 @@ def preflight(
     failures: list[str] = []
     overrides: list[str] = []
     live = not opts.dry_run
+    expected = opts.expected or expected_settings(run_args.scenario)
+    if opts.expected is None and run_args.scenario in CIVBENCH_SCENARIOS:
+        say(f"[info] checking the game against CivBench's {run_args.scenario} scenario")
 
     def fail(text: str) -> None:
         failures.append(text)
@@ -814,7 +871,7 @@ def preflight(
             say("[info] game settings not read (dry run)")
         evaluation = None
         if facts.known or not live:
-            evaluation = evaluate(facts, opts.expected, napoleon_turns=run_args.turns)
+            evaluation = evaluate(facts, expected, napoleon_turns=run_args.turns)
             report(evaluation)
         if resume is not None and resume.expected_turn is not None:
             turn = _int(facts.turn)
@@ -864,7 +921,7 @@ def preflight(
         model_digest=digest,
         command=f"PYTHONPATH={shlex.quote(str(opts.src))} {shlex.join(cmd)}",
         run_args=run_args,
-        expected=opts.expected,
+        expected=expected,
         facts=facts,
         evaluation=evaluation,
         commit=commit,
