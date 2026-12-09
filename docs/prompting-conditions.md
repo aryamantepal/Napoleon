@@ -16,8 +16,6 @@ The condition (`shots`, `cot`, `demos`, `demo_pool`) is stored in the run header
 
 ## A per-turn diary
 
-> The `--diary`, `--rival-check` and `--board-check` agent flags (and the sweep axes that compare them) are not on `main` yet: they are a separate draft PR that waits for real-model ablation SPRTs. The metrics, the report columns and the `snowball` scenario described here are on `main` and read any run file that carries the events.
-
 `--diary` (direct and voyager) gives a stateless agent an external memory, after CivBench
 (Wilkinson, [arXiv:2609.02459](https://arxiv.org/abs/2609.02459)). There, without a per-turn
 on-disk diary only 21% of games reached an ending. After each turn ends, the agent's next

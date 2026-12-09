@@ -24,8 +24,10 @@ from napoleon.agents.prompting import (
     render_snapshot,
     retry_note,
 )
+from napoleon.diary import DEFAULT_WINDOW, Diary
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, clean_reply, extract_json, make_client
+from napoleon.rivalcheck import RivalCheck
 from napoleon.schema import Action, Snapshot
 from napoleon.skills import (
     Skill,
@@ -136,8 +138,19 @@ class VoyagerAgent:
         cot: bool = True,
         turn_log: bool = False,
         stance: str = "none",
+        diary: bool = False,
+        diary_window: int = DEFAULT_WINDOW,
+        rival_check: int | None = None,
+        board_check: bool = False,
     ) -> None:
         self._client = client
+        self.diary = Diary(diary_window) if diary else None
+        self.rival_check = (
+            RivalCheck(rival_check or None, advertise=board_check)
+            if rival_check or board_check
+            else None
+        )
+        self._reply: str | None = None  # the model's text behind this step's decision
         self.cot = cot
         self.stance = stance
         self._stance = stance_section(stance)  # rejects an unknown name
@@ -171,6 +184,14 @@ class VoyagerAgent:
             "cot": self.cot,
             "stance": self.stance,
             "turn_log": self.turn_log is not None,
+            "diary": self.diary is not None,
+            **({"diary_window": self.diary.window} if self.diary else {}),
+            **(
+                {"rival_check": self.rival_check.every}
+                if self.rival_check and self.rival_check.every
+                else {}
+            ),
+            **({"board_check": True} if self.rival_check and self.rival_check.advertise else {}),
             **(self.fewshot.config() if self.fewshot else {"shots": 0}),
         }
 
@@ -180,15 +201,30 @@ class VoyagerAgent:
         self.loaded = len(self.library)
         if self.turn_log:
             self.turn_log.reset()
+        if self.diary:
+            self.diary.reset()
+        if self.rival_check:
+            self.rival_check.reset()
         if self.fewshot:
             self.fewshot.reset(seed)
 
     # Deciding -----------------------------------------------------------------------
 
     def act(self, snapshot: Snapshot) -> Decision:
+        written, events = self.diary.update(snapshot, self.client) if self.diary else (None, ())
+        self._reply = None
         decision = self._decide(snapshot)
+        if self.rival_check and self._reply is not None:
+            events += self.rival_check.take(snapshot, self._reply)
         if self.turn_log:
             self.turn_log.note(snapshot, decision.action)
+        if self.diary:
+            self.diary.note(snapshot, decision.action)
+        if written is not None or events:
+            usage = (decision.usage or Usage()) + (written or Usage())
+            decision = Decision(
+                decision.action, decision.reasoning, usage, decision.events + events
+            )
         return decision
 
     def _decide(self, snapshot: Snapshot) -> Decision:
@@ -215,6 +251,7 @@ class VoyagerAgent:
             usage = usage + reply.usage
             outcome = self._interpret(reply.text, snapshot)
             if isinstance(outcome, _Chosen):
+                self._reply = reply.text
                 note = f"[after {attempt} retries] " if attempt else ""
                 return Decision(outcome.action, note + outcome.why, usage)
             messages += [
@@ -239,6 +276,10 @@ class VoyagerAgent:
             text += "\n\nYour skill library is empty."
         if self.turn_log:
             text += self.turn_log.render(snap)
+        if self.diary:
+            text += self.diary.render()
+        if self.rival_check:
+            text += self.rival_check.section(snap)
         return text
 
     def _interpret(self, text: str, snap: Snapshot) -> _Chosen | _Rejected:
