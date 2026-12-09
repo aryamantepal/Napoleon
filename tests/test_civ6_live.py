@@ -6,10 +6,11 @@ from types import SimpleNamespace
 import pytest
 
 from napoleon.civ6.live import (
-    _GUARDED_CALL,
+    _CAN_START_CALL,
+    GuardedConnection,
     LiveSource,
     _mask_lua,
-    base_game_lua,
+    guard_can_start,
     pick_policies,
 )
 from napoleon.civ6.source import is_error
@@ -85,150 +86,98 @@ def test_end_turn_refusals_count_as_errors():
     assert not is_error("Turn 12 ended. Now turn 13.")
 
 
-def test_base_game_lua_guards_expansion_calls():
-    code = "local favor = p:GetFavor()\nlocal cult = c:GetCulturalIdentity()\nprint(1)"
-    out = base_game_lua(code)
-    assert '__napCall(p, "GetFavor", 0)' in out
-    assert '__napCall(c, "GetCulturalIdentity", nil)' in out
-    assert out.splitlines()[0].startswith("local function __napCall")
-    assert out.count("\n") == code.count("\n")
+def test_guard_rewrites_a_dot_call_and_keeps_every_argument():
+    out = guard_can_start("local ok = UnitManager.CanStartOperation(u, op, nil, params)")
+    assert out.startswith("local function __napCanStart")
+    assert out.endswith("local ok = __napCanStart(UnitManager, u, op, nil, params)")
 
 
-def test_base_game_lua_shims_eras_on_the_first_line():
-    code = "local a = 1\nlocal e = Game.GetEras():GetCurrentEra()"
-    out = base_game_lua(code)
-    assert "__napEras():GetCurrentEra()" in out
-    assert out.count("\n") == code.count("\n")
-    assert out.splitlines()[0].startswith("local function __napEras()")
-
-
-def test_base_game_lua_leaves_other_code_alone():
-    code = "print(p:GetScore())"
-    assert base_game_lua(code) == code
-
-
-def test_base_game_lua_guards_expansion_calls_with_arguments():
-    out = base_game_lua("local g = pDiplo:GetGrievancesAgainst(i)")
-    assert out.endswith('local g = __napCall(pDiplo, "GetGrievancesAgainst", 0, i)')
-
-
-def test_base_game_lua_guards_dot_calls():
-    out = base_game_lua("local ok = UnitManager.CanStartOperation(u, op, nil, params)")
-    assert out.endswith(
-        'local ok = __napDot(UnitManager, "CanStartOperation", false, u, op, nil, params)'
-    )
-
-
-def test_base_game_lua_guards_the_units_query_line_that_failed_live():
+def test_guard_covers_the_units_query_line_that_failed_live():
     # civ6-mcp's units query, line 65 of the script. Live it ran in the GameCore state,
     # where UnitManager.CanStartOperation is nil: "function expected instead of nil".
     line = "losOK = UnitManager.CanStartOperation(u, UnitOperationTypes.RANGE_ATTACK, nil, lp)"
-    out = base_game_lua(f"local lp = {{}}\n{line}\nprint(losOK)")
+    code = f"local lp = {{}}\n{line}\nprint(losOK)"
+    out = guard_can_start(code)
     assert out.splitlines()[1] == (
-        'losOK = __napDot(UnitManager, "CanStartOperation", false, '
-        "u, UnitOperationTypes.RANGE_ATTACK, nil, lp)"
+        "losOK = __napCanStart(UnitManager, u, UnitOperationTypes.RANGE_ATTACK, nil, lp)"
     )
+    assert out.splitlines()[0].startswith("local function __napCanStart")
+    assert out.count("\n") == code.count("\n")  # error line numbers stay the same
     assert "UnitManager.CanStartOperation(" not in out
 
 
-def test_base_game_lua_guards_calls_on_an_indexed_receiver():
-    out = base_game_lua("local favor = Players[me]:GetFavor()")
-    assert out.endswith('local favor = __napCall(Players[me], "GetFavor", 0)')
+def test_guard_leaves_code_without_the_call_alone():
+    code = "print(p:GetScore())"
+    assert guard_can_start(code) == code
 
 
-def test_base_game_lua_guards_calls_on_a_chained_receiver():
-    out = base_game_lua("local g = pPlayer:GetDiplomacy():GetGrievancesAgainst(i)")
-    assert out.endswith('local g = __napCall(pPlayer:GetDiplomacy(), "GetGrievancesAgainst", 0, i)')
-    out = base_game_lua("local f = Players[Game.GetLocalPlayer()]:GetFavor()")
-    assert out.endswith('local f = __napCall(Players[Game.GetLocalPlayer()], "GetFavor", 0)')
+def test_guard_leaves_the_methods_civ6_mcp_now_guards_itself_alone():
+    # GetFavor, GetCulturalIdentity, GetGrievancesAgainst and Game.GetEras are guarded in
+    # civ6-mcp's own builders since b7b07ea; this layer only adds the CanStartOperation guard.
+    code = "local f = Players[me]:GetFavor()\nlocal e = Game.GetEras():GetCurrentEra()"
+    assert guard_can_start(code) == code
 
 
-def test_base_game_lua_guards_calls_on_a_dotted_receiver():
-    out = base_game_lua("local f = a.b:GetFavor()")
-    assert out.endswith('local f = __napCall(a.b, "GetFavor", 0)')
-
-
-def test_base_game_lua_guards_calls_inside_arguments_and_receivers():
-    out = base_game_lua("x = p:GetFavor(q:GetFavor(), UnitManager.CanStartOperation(u))")
-    assert out.endswith(
-        'x = __napCall(p, "GetFavor", 0, __napCall(q, "GetFavor", 0), '
-        '__napDot(UnitManager, "CanStartOperation", false, u))'
-    )
-    out = base_game_lua("x = p:GetFavor():GetFavor()")
-    assert out.endswith('x = __napCall(__napCall(p, "GetFavor", 0), "GetFavor", 0)')
-
-
-def test_base_game_lua_does_not_guard_a_call_chained_onto_a_guarded_result():
-    # The default is nil, so the outer call still fails on the base game. civ6-mcp only
-    # chains onto a guarded result inside pcall, which catches it, so this is left alone.
-    out = base_game_lua("local ci = c:GetCulturalIdentity():GetLoyalty()")
-    assert out.endswith('local ci = __napCall(c, "GetCulturalIdentity", nil):GetLoyalty()')
+def test_guard_rewrites_every_call_on_a_line_including_nested_ones():
+    out = guard_can_start("x = UnitManager.CanStartOperation(u, CityManager.CanStartOperation(c))")
+    assert out.endswith("x = __napCanStart(UnitManager, u, __napCanStart(CityManager, c))")
+    two = guard_can_start("a = M.CanStartOperation(1) b = M.CanStartOperation(2)")
+    assert two.endswith("a = __napCanStart(M, 1) b = __napCanStart(M, 2)")
 
 
 @pytest.mark.parametrize(
     "code",
     [
-        "x = p:GetFavorPerTurn()",
         "x = UnitManager.CanStartOperationNow(u)",
-        "if p.GetFavor then x = 1 end",
-        "if p:GetFavor then x = 1 end",
+        "x = UnitManager:CanStartOperation(u)",  # not how the engine exposes it
         "local ok = pcall(UnitManager.CanStartOperation, u)",
-        'print("p:GetFavor() and UnitManager.CanStartOperation(u)")',
-        "print('p:GetFavor()')",
-        'print("a \\" p:GetFavor()")',
-        "x = [[p:GetFavor()]]",
-        "x = [==[ ]] p:GetFavor() ]==]",
-        "-- p:GetFavor() UnitManager.CanStartOperation(u)",
-        "--[[ p:GetFavor() ]] x = 1",
-        "local GetFavor = 1",
-        "function P.GetFavor(self) return 1 end",
-        "function P:GetFavor() return 1 end",
+        "x = a.b.CanStartOperation(u)",  # a dotted receiver is not a plain name
+        "x = f().CanStartOperation(u)",
+        "x = t[1].CanStartOperation(u)",
+        'print("UnitManager.CanStartOperation(u)")',
+        "print('UnitManager.CanStartOperation(u)')",
+        'print("a \\" UnitManager.CanStartOperation(u)")',
+        "x = [[UnitManager.CanStartOperation(u)]]",
+        "x = [==[ ]] UnitManager.CanStartOperation(u) ]==]",
+        "-- UnitManager.CanStartOperation(u)",
+        "--[[ UnitManager.CanStartOperation(u) ]] x = 1",
+        "local CanStartOperation = 1",
     ],
 )
-def test_base_game_lua_leaves_near_misses_alone(code):
-    assert base_game_lua(code) == code
+def test_guard_leaves_near_misses_alone(code):
+    assert guard_can_start(code) == code
 
 
-def test_base_game_lua_guards_a_call_after_a_string_or_comment_with_the_same_text():
-    code = 'print("p:GetFavor()") -- q:GetFavor()\nlocal f = r:GetFavor()'
-    out = base_game_lua(code)
-    assert out.splitlines()[1] == 'local f = __napCall(r, "GetFavor", 0)'
-    assert out.splitlines()[0].endswith('print("p:GetFavor()") -- q:GetFavor()')
+def test_guard_rewrites_a_call_after_a_string_or_comment_with_the_same_text():
+    first = 'print("UnitManager.CanStartOperation(u)") -- M.CanStartOperation(u)'
+    code = f"{first}\nlocal f = M.CanStartOperation(u)"
+    out = guard_can_start(code)
+    assert out.splitlines()[1] == "local f = __napCanStart(M, u)"
+    assert out.splitlines()[0].endswith(
+        'print("UnitManager.CanStartOperation(u)") -- M.CanStartOperation(u)'
+    )
 
 
-def test_base_game_lua_keeps_call_arguments_that_hold_strings():
-    out = base_game_lua('local f = p:GetFavor("a)b")')
-    assert out.endswith('local f = __napCall(p, "GetFavor", 0, "a)b")')
+def test_guard_keeps_call_arguments_that_hold_strings():
+    out = guard_can_start('local f = M.CanStartOperation("a)b")')
+    assert out.endswith('local f = __napCanStart(M, "a)b")')
 
 
-def test_base_game_lua_guards_calls_with_blanks_before_the_parens():
-    out = base_game_lua("local f = p:GetFavor ( )")
-    assert out.endswith('local f = __napCall(p, "GetFavor", 0 )')
-
-
-def test_base_game_lua_keeps_a_newline_inside_empty_parens():
-    code = "local f = p:GetFavor(\n)\nprint(f)"
-    out = base_game_lua(code)
-    assert out.splitlines()[0].endswith('local f = __napCall(p, "GetFavor", 0')
-    assert out.splitlines()[1] == ")"
+def test_guard_handles_blanks_and_a_newline_before_the_parens():
+    assert guard_can_start("local f = M.CanStartOperation ( )").endswith(
+        "local f = __napCanStart(M )"
+    )
+    code = "local f = M.CanStartOperation(\n)\nprint(f)"
+    out = guard_can_start(code)
+    assert out.splitlines()[0].endswith("local f = __napCanStart(M")
     assert out.count("\n") == code.count("\n")
 
 
-def test_base_game_lua_does_not_glue_a_guarded_call_to_a_keyword():
-    out = base_game_lua("return(p):GetFavor()")
-    assert out.endswith('return __napCall((p), "GetFavor", 0)')
+def test_guard_does_not_glue_the_call_to_a_keyword():
+    assert guard_can_start("return M.CanStartOperation(u)").endswith("return __napCanStart(M, u)")
 
 
-def test_base_game_lua_keeps_the_eras_shim_beside_the_call_guards():
-    code = "local f = Players[me]:GetFavor()\nlocal e = Game.GetEras():GetCurrentEra()"
-    out = base_game_lua(code)
-    assert out.splitlines()[0].startswith("local function __napCall")
-    assert "local function __napEras()" in out.splitlines()[0]
-    assert "__napEras():GetCurrentEra()" in out
-    assert out.count("\n") == code.count("\n")
-
-
-def test_base_game_lua_over_civ6_mcps_own_builders():
+def test_guard_over_civ6_mcps_own_builders():
     lq = pytest.importorskip("civ_mcp.lua")
     scripts = {
         name: getattr(lq, name)()
@@ -238,17 +187,17 @@ def test_base_game_lua_over_civ6_mcps_own_builders():
     }
     assert len(scripts) > 20
     for name, code in scripts.items():
-        out = base_game_lua(code)
+        out = guard_can_start(code)
         assert out.count("\n") == code.count("\n"), name
-        assert not _GUARDED_CALL.search(_mask_lua(out)), name  # no unguarded call is left
-        for m in _GUARDED_CALL.finditer(code):  # text in a string or comment is untouched
-            if not _GUARDED_CALL.match(_mask_lua(code), m.start()):
+        assert not _CAN_START_CALL.search(_mask_lua(out)), name  # no unguarded call is left
+        for m in _CAN_START_CALL.finditer(code):  # text in a string or comment is untouched
+            if not _CAN_START_CALL.match(_mask_lua(code), m.start()):
                 assert code[max(0, m.start() - 20) : m.end()] in out, name
-    units = base_game_lua(scripts["build_units_query"])
-    assert units.splitlines()[0].startswith("local function __napCall")
+    units = guard_can_start(scripts["build_units_query"])
+    assert units.splitlines()[0].startswith("local function __napCanStart")
     ranged = [line for line in units.splitlines() if "RANGE_ATTACK, nil, lp)" in line]
     assert ranged
-    assert all('__napDot(UnitManager, "CanStartOperation", false' in line for line in ranged)
+    assert all("__napCanStart(UnitManager, u, " in line for line in ranged)
 
 
 def _takes_no_arguments(fn) -> bool:
@@ -259,22 +208,58 @@ def _takes_no_arguments(fn) -> bool:
     )
 
 
-def test_guard_helpers_pass_arguments_and_returns_through_in_lua():
+def test_guard_helper_passes_arguments_and_returns_through_in_lua():
     lupa = pytest.importorskip("lupa")
     lua = lupa.LuaRuntime()
     have = (
         "UnitManager = {CanStartOperation = function(u, op, a, b, c) "
         "return u == 1, select('#', u, op, a, b, c), b, c end} "
-        "P = {fav = 7, GetFavor = function(self, x) return self.fav, x end} "
-        "Players = {[3] = P} "
     )
-    run = lambda setup, code: lua.execute(setup + base_game_lua(code))  # noqa: E731
+    run = lambda setup, code: lua.execute(setup + guard_can_start(code))  # noqa: E731
     code = "return UnitManager.CanStartOperation(1, 'op', nil, 'b', 'c')"
     assert tuple(run(have, code)) == (True, 5, "b", "c")
-    assert tuple(run(have, "return Players[3]:GetFavor('x')")) == (7, "x")
-    assert run("UnitManager = {} ", code) is False
+    assert run("UnitManager = {} ", code) is False  # GameCore: the method is nil
     assert run("UnitManager = nil ", code) is False
-    assert run("Players = {[3] = {}} ", "return Players[3]:GetFavor('x')") == 0
+
+
+def test_guarded_connection_rewrites_what_it_runs_and_forwards_the_rest():
+    class Conn:
+        lua_states = {1: "GameCore_Tuner"}
+
+        def __init__(self) -> None:
+            self.ran: list[tuple[str, object, str]] = []
+
+        async def execute_read(self, code, timeout=5.0):
+            self.ran.append(("read", timeout, code))
+            return ["r"]
+
+        async def execute_write(self, code, timeout=5.0):
+            self.ran.append(("write", timeout, code))
+            return ["w"]
+
+        async def execute_in_state(self, state, code, timeout=5.0):
+            self.ran.append((f"state{state}", timeout, code))
+            return ["s"]
+
+    inner = Conn()
+    conn = GuardedConnection(inner)
+    call = "UnitManager.CanStartOperation(u)"
+
+    async def go():
+        return [
+            await conn.execute_read(call, timeout=9.0),
+            await conn.execute_write(call),
+            await conn.execute_in_state(4, call),
+        ]
+
+    assert asyncio.run(go()) == [["r"], ["w"], ["s"]]
+    assert [(kind, timeout) for kind, timeout, _ in inner.ran] == [
+        ("read", 9.0),
+        ("write", 5.0),
+        ("state4", 5.0),
+    ]
+    assert all(code.endswith("__napCanStart(UnitManager, u)") for *_, code in inner.ran)
+    assert conn.lua_states == {1: "GameCore_Tuner"}
 
 
 def test_pick_policies_fills_empty_slots_by_preference_and_type():

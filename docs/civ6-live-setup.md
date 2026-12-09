@@ -38,21 +38,24 @@ two small Lua reads of its own. Three civ6-mcp behaviours are handled in
   `End turn requested (turn is still N)` or `RUN ABORTED ...`, not as `Error`. These
   come back as failed steps.
 
-On macOS and Windows a save is found and loaded through Lua. If Lua cannot see it,
-civ6-mcp falls back to clicking through the menus with OCR, which needs its
-`launcher` extra (`pip install 'civ6-mcp[launcher-macos]'`) and a windowed game.
+On macOS and Windows a save is found and loaded through Lua, with or without its
+`.Civ6Save` extension (macOS lists saves with it; civ6-mcp matches both since b7b07ea). If
+Lua cannot see it, civ6-mcp's `load_game_save` falls back to killing and relaunching the game
+and clicking through the menus with OCR. `LiveSource` does its own Lua load and never does
+that: a save that is not in the game's list is an error, and the game process is left alone.
 
-- civ6-mcp's Lua calls methods that are nil on the base game or in the GameCore state
-  (`GetFavor`, `GetCulturalIdentity`, `GetGrievancesAgainst`, `UnitManager.CanStartOperation`,
-  `Game.GetEras`). `BaseGameConnection` rewrites each script so a missing method returns a
-  default instead of failing the read: favor 0, no loyalty, era score 0, and an operation
-  that cannot be confirmed counts as not startable. Both `obj:Method(...)` and
-  `obj.Method(...)` calls are guarded, with the receivers civ6-mcp uses (`Players[me]`,
-  `a.b`, `p:GetDiplomacy()`), and a method that exists runs unchanged. Reads run in GameCore and
-  writes in InGame, and GameCore lacks some methods InGame has. If a read fails
-  with `function expected instead of nil`, find the method on the failing line (the
-  script's line numbers are kept) and add it to `EXPANSION_METHODS` in
-  `src/napoleon/civ6/live.py` with a default.
+- civ6-mcp's units query runs in the GameCore state (`execute_read`, from its post-turn
+  snapshot), where `UnitManager.CanStartOperation` is nil: "function expected instead of nil"
+  on a turn where a ranged unit has an enemy in range beyond distance 1. civ6-mcp b7b07ea still
+  does this. `GuardedConnection` rewrites each `X.CanStartOperation(...)` call in the Lua it
+  sends to `__napCanStart(X, ...)`, which runs the method when it exists and otherwise returns
+  `false` (an operation that cannot be confirmed counts as not startable). Line numbers are
+  kept. If another read fails with `function expected instead of nil`, find the method on the
+  failing line; if civ6-mcp should guard it, report it upstream, and if the call is not a plain
+  `X.Method(...)`, extend `guard_can_start` in `src/napoleon/civ6/live.py`.
+- The base-game guards for `GetFavor`, `GetCulturalIdentity`, `GetGrievancesAgainst` and
+  `Game.GetEras` are civ6-mcp's own since b7b07ea (`civmcpHas`/`civmcpCall` and
+  `_require_feature` in `civ_mcp/lua/_helpers.py`). Napoleon used to rewrite them itself.
 
 ## Starting saves
 
@@ -195,7 +198,7 @@ three scenarios (Wilkinson, [arXiv:2609.02459](https://arxiv.org/abs/2609.02459)
 Control, Snowflake and Cry Havoc. Napoleon's first live sessions, after the checks below pass on
 a throwaway save, should be on Ground Control. Passing all three is the goal of #96.
 
-1. From a civ6-mcp checkout at the pinned commit (`dd20190`), copy its saves into the game's
+1. From a civ6-mcp checkout at the pinned commit (`b7b07ea`), copy its saves into the game's
    save folder: `uv run python scripts/install_saves.py`. This installs
    `evals/saves/0A_GROUND_CONTROL.Civ6Save`, `0B_SNOWFLAKE.Civ6Save` and `0C_CRY_HAVOC.Civ6Save`.
 2. In that folder, copy each save to Napoleon's name for it. The files are identical, so the map
