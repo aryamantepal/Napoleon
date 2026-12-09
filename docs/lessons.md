@@ -82,23 +82,28 @@ games on the same scenario.
 
 ## Export (`napoleon.lessons.export`)
 
-One raw record per turn: the turn-start snapshot, the plan (every order of the turn with its
-reasoning and whether the game took it), the lessons text shown at the turn's first decision
-(`lessons`, when the run logged it), and the outcome (score now, `--horizon` turns later,
-the gain, the final score and how the game ended), plus the run id and library version.
-Formats:
+A raw record is the snapshot the agent saw, what it did (the action with its reasoning and
+whether the game took it), the lessons text shown at that decision (`lessons`, when the run
+logged it), and the outcome (score at the start of the turn, `--horizon` turns later, the
+gain, the final score and how the game ended), plus the run id, the step and the library
+version. An agent that sends one action per call (direct, react and so on) gets one record per
+step: run files store a snapshot on every step (full on a turn's first step, a delta after;
+see `docs/replay-format.md`), so the snapshot behind any step's prompt is rebuilt exactly. The
+turnplan agent decides once a turn, so it gets one record per turn, with the plan of the whole
+turn. A step of an older run file that did not store its snapshot is left out, so such a file
+gives one record per turn for those agents. Formats:
 
 - `raw`: the record itself.
 - `sft`: chat messages, paired so the reply answers the prompt. A turn played by the turnplan
   agent is one example: its plan prompt (with the lessons shown) and its plan (goal and
   orders) as the reply. For other agents the prompt asks for one action, so an example pairs
-  the prompt for a step's own snapshot with that step's action. Run files store a full
-  snapshot only on a turn's first step, so later steps are not exported.
+  the prompt for a step's own snapshot with that step's action. Steps the game refused, or with
+  no parsed action, are dropped.
 - `kto`: the same prompt and reply, labelled desirable when the turn's gain is above the
-  median gain of the turns in the same 25-turn bucket of the export. Score gain rises with
+  median gain of the records in the same 25-turn bucket of the export. Score gain rises with
   game phase, so a single median would mostly separate early turns from late ones. The label
-  is experimental: the gain belongs to the whole turn, not one action, and a small bucket's
-  median is noisy. Two plans from the same state are rare in real games, so unpaired labels
+  is experimental: the gain belongs to the whole turn, so every step of a turn shares it and a
+  busy turn weighs more in the median, and a small bucket's median is noisy. Two plans from the same state are rare in real games, so unpaired labels
   (KTO-style) fit better than DPO pairs.
 
 ## Tests

@@ -2,9 +2,11 @@
 
 A run file holds one ``header`` line, then one ``step`` line per ``CivEnv.step`` call,
 then an optional ``footer``. Each step stores the action, the agent's reasoning, the
-result and timing. A full snapshot is stored on the first step of every turn (and on the
-first step of the run); other steps carry only a hash of the snapshot they saw, which
-keeps files small while still letting a viewer rebuild every turn.
+result and timing. The snapshot a step's agent saw is stored on the first step of every
+turn (and of the run) in full, and on every other step as a delta against the previous
+step's snapshot (``napoleon.snapdelta``). ``Run.step_snapshots`` rebuilds all of them.
+Files written before deltas have a full snapshot on turn-first steps only; their other
+steps have no snapshot, only its hash.
 """
 
 from __future__ import annotations
@@ -12,15 +14,17 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Iterator, Sequence
+from collections import deque
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from napoleon import __version__
+from napoleon import __version__, snapdelta
 from napoleon.schema import SCHEMA_VERSION, Action, Snapshot, StepResult
 from napoleon.usage import Usage
 
@@ -47,7 +51,8 @@ class StepRecord(_Model):
     step: int
     turn: int
     snapshot_hash: str
-    snapshot: Snapshot | None = None
+    snapshot: Snapshot | None = None  # in full, on the first step of each turn
+    delta: snapdelta.Delta | None = None  # on the other steps: changes since the step before
     action: Action | None = None
     raw_action: Any = None
     reasoning: str | None = None
@@ -55,6 +60,11 @@ class StepRecord(_Model):
     elapsed_ms: float = 0.0
     usage: Usage | None = None
     agent_events: list[dict[str, Any]] = Field(default_factory=list)
+
+    @property
+    def has_snapshot(self) -> bool:
+        """True when the snapshot this step saw can be rebuilt (see ``Run.step_snapshots``)."""
+        return self.snapshot is not None or self.delta is not None
 
 
 class RunFooter(_Model):
@@ -100,12 +110,26 @@ class ResumeState:
     steps: list[StepRecord]
     next_step: int
     last_turn: int | None  # turn of the last StepRecord (drives full-snapshot-per-turn)
+    last_state: snapdelta.Dump | None  # the last step's snapshot, if it can be rebuilt
     expected_turn: int | None  # turn the live game is expected to be at now
     done: bool
 
 
 def snapshot_hash(snap: Snapshot) -> str:
     return hashlib.sha256(snap.model_dump_json().encode()).hexdigest()[:16]
+
+
+def step_states(steps: Iterable[StepRecord]) -> Iterator[snapdelta.Dump | None]:
+    """The snapshot dump each step saw, or ``None`` where the file did not store it."""
+    state: snapdelta.Dump | None = None
+    for step in steps:
+        if step.snapshot is not None:
+            state = step.snapshot.model_dump(mode="json")
+        elif step.delta is not None and (state is not None or snapdelta.FULL in step.delta):
+            state = snapdelta.apply(state or {}, step.delta)
+        else:
+            state = None
+        yield state
 
 
 def inspect_resume(path: str | Path) -> ResumeState:
@@ -144,11 +168,13 @@ def inspect_resume(path: str | Path) -> ResumeState:
         raise ValueError(f"{p}: no header line")
     if done:
         raise ValueError(f"{p}: run is already done (footer reason 'done')")
+    tail = deque(step_states(steps), maxlen=1)
     return ResumeState(
         header=header,
         steps=steps,
         next_step=next_step,
         last_turn=last_turn,
+        last_state=tail[0] if tail else None,
         expected_turn=expected_turn,
         done=done,
     )
@@ -165,6 +191,7 @@ class Recorder:
         self._write(header)
         self._step = 0
         self._last_turn: int | None = None
+        self._last_state: snapdelta.Dump | None = None  # the snapshot of the step before
 
     @classmethod
     def resume(
@@ -192,6 +219,7 @@ class Recorder:
             rec._write(gap)
         rec._step = state.next_step
         rec._last_turn = state.last_turn
+        rec._last_state = state.last_state
         return rec
 
     @property
@@ -209,14 +237,24 @@ class Recorder:
         agent_events: Sequence[dict[str, Any]] = (),
     ) -> StepRecord:
         """Record one step. ``seen`` is the snapshot the agent acted on."""
-        full = seen if seen.turn != self._last_turn else None
+        state = seen.model_dump(mode="json")
+        full: Snapshot | None = None
+        delta: snapdelta.Delta | None = None
+        if seen.turn != self._last_turn:
+            full = seen
+        elif self._last_state is not None:
+            delta = snapdelta.diff(self._last_state, state)
+        else:  # resumed mid-turn from a file that did not store the step before
+            delta = {snapdelta.FULL: state}
         self._last_turn = seen.turn
+        self._last_state = state
         typed = action if isinstance(action, BaseModel) else None
         rec = StepRecord(
             step=self._step,
             turn=seen.turn,
             snapshot_hash=snapshot_hash(seen),
             snapshot=full,
+            delta=delta,
             action=typed,
             raw_action=None if typed is not None else action,
             reasoning=reasoning,
@@ -262,6 +300,21 @@ class Run(_Model):
     footer: RunFooter | None = None
     continues: list[ContinueRecord] = Field(default_factory=list)
     gaps: list[GapRecord] = Field(default_factory=list)
+
+    def step_snapshots(self) -> Iterator[Snapshot | None]:
+        """The snapshot each step's agent saw, one per step in order; ``None`` for a step of
+        an older file that did not store it."""
+        for step, state in zip(self.steps, step_states(self.steps), strict=True):
+            if step.snapshot is not None:
+                yield step.snapshot
+            else:
+                yield Snapshot.model_validate(state) if state is not None else None
+
+    def snapshot_at(self, step: int) -> Snapshot | None:
+        """The snapshot the agent saw at ``self.steps[step]`` (see ``step_snapshots``)."""
+        if not 0 <= step < len(self.steps):
+            raise IndexError(f"step {step} out of range for {len(self.steps)} steps")
+        return next(islice(self.step_snapshots(), step, None))
 
     def turn_snapshots(self) -> list[Snapshot]:
         """The snapshot at the start of each turn, in order, plus the final one."""
