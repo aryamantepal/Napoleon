@@ -66,6 +66,29 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="direct, voyager: show the agent the actions it chose so far this turn",
     )
+    llm.add_argument(
+        "--diary",
+        action="store_true",
+        help="direct, voyager: after each turn write a five-field diary entry (CivBench); the "
+        "last --diary-window entries go into every prompt",
+    )
+    llm.add_argument(
+        "--diary-window", type=int, default=None, metavar="K", help="diary entries shown (5)"
+    )
+    llm.add_argument(
+        "--rival-check",
+        type=int,
+        default=None,
+        metavar="N",
+        help="direct, voyager: every N turns ask the agent to assess the rivals (a board_check "
+        "in its reply); reports count checks requested, done and right",
+    )
+    llm.add_argument(
+        "--board-check",
+        action="store_true",
+        help="direct, voyager: tell the agent it may add a board_check to any reply, with no "
+        "reminder, so the board-check rate measures its own initiative",
+    )
     llm.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
     llm.add_argument("--price-in", type=float, default=0.0, help="USD per million input tokens")
     llm.add_argument("--price-out", type=float, default=0.0, help="USD per million output tokens")
@@ -297,6 +320,31 @@ def build_parser() -> argparse.ArgumentParser:
         default=10,
         metavar="K",
         help="K of RAG@K in the summary: turns a diary intent has to be carried out (10)",
+    )
+    sweep.add_argument(
+        "--rival-checks",
+        nargs="+",
+        type=int,
+        default=None,
+        metavar="N",
+        help="compare rival-check intervals, for example 0 5 (0 = off; direct and voyager "
+        "only; default: --rival-check or off)",
+    )
+    sweep.add_argument(
+        "--board-checks",
+        nargs="+",
+        choices=["off", "on"],
+        default=None,
+        help="compare without and with the unprompted board_check option (direct and voyager "
+        "only; default: --board-check or off)",
+    )
+    sweep.add_argument(
+        "--diaries",
+        nargs="+",
+        choices=["off", "on"],
+        default=None,
+        help="compare without and with the per-turn diary, for example off on (direct and "
+        "voyager only; default: --diary or off)",
     )
 
     demos = sub.add_parser(
@@ -922,6 +970,10 @@ def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
         "max_tokens": args.max_tokens,
         "cot": args.cot,
         "turn_log": args.turn_log or None,
+        "diary": args.diary or None,
+        "diary_window": args.diary_window,
+        "rival_check": args.rival_check or None,
+        "board_check": args.board_check or None,
         "demos": args.demos,
         "shots": args.shots if isinstance(args.shots, int) else None,
         "stance": args.stance if isinstance(getattr(args, "stance", None), str) else None,
@@ -1056,7 +1108,14 @@ def _sweep(args: argparse.Namespace) -> int:
             client,
             memory_path=out / "memory" / f"{tag}.jsonl",
             skills_path=out / "skills" / f"{tag}.json",
-            **{**_agent_options(args), "shots": cell.shots, "stance": cell.stance},
+            **{
+                **_agent_options(args),
+                "shots": cell.shots,
+                "stance": cell.stance,
+                "diary": cell.diary or None,
+                "rival_check": cell.rival_check or None,
+                "board_check": cell.board_check or None,
+            },
         )
         if hasattr(agent, "memory"):
             agent.memory.clear()
@@ -1070,7 +1129,10 @@ def _sweep(args: argparse.Namespace) -> int:
             "skipped" if result.skipped else f"error: {result.error}" if result.error else "done"
         )
         print(
-            f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots} stance {c.stance}] {state}",
+            f"[{c.agent} {c.scenario} seed {c.seed} shots {c.shots} stance {c.stance}"
+            f"{' diary' if c.diary else ''}"
+            f"{f' rival-check {c.rival_check}' if c.rival_check else ''}"
+            f"{' board-check' if c.board_check else ''}] {state}",
             file=sys.stderr,
         )
 
@@ -1088,6 +1150,11 @@ def _sweep(args: argparse.Namespace) -> int:
         on_done=progress,
         shots=args.shots,
         stances=args.stances,
+        diaries=[d == "on" for d in args.diaries] if args.diaries else [args.diary],
+        rival_checks=args.rival_checks or [args.rival_check or 0],
+        board_checks=[b == "on" for b in args.board_checks]
+        if args.board_checks
+        else [args.board_check],
     )
     summary, _ = write_report(out, window=args.rag_k)
     print((out / "summary.md").read_text(encoding="utf-8"))
