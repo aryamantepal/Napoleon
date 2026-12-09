@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -158,6 +159,28 @@ def build_parser() -> argparse.ArgumentParser:
         "--attach",
         action="store_true",
         help="civ6 only: play on from the game already open instead of loading a save",
+    )
+    run.add_argument(
+        "--incremental",
+        action="store_true",
+        help="civ6 only: after an action, re-read only what it can have changed instead of the "
+        "whole game (docs/civ6-live-setup.md, 'Snapshot cost')",
+    )
+    run.add_argument(
+        "--verify-incremental",
+        nargs="?",
+        const="log",
+        choices=["log", "raise"],
+        default=None,
+        metavar="log|raise",
+        help="civ6 only: implies --incremental, and also does the full read after every action "
+        "and compares; on a difference log it and play on with the full read (default), or raise",
+    )
+    run.add_argument(
+        "--profile-reads",
+        action="store_true",
+        help="civ6 only: print the time of every game read and action as PROFILE lines "
+        "(also on with NAPOLEON_PROFILE_READS=1); python -m napoleon.civ6.profile LOG sums them",
     )
     run.add_argument(
         "--continue",
@@ -735,6 +758,10 @@ def main(argv: list[str] | None = None) -> int:
             if not args.attach:
                 print("napoleon: --continue requires --attach", file=sys.stderr)
                 return 2
+        profile_reads = args.profile_reads or os.environ.get("NAPOLEON_PROFILE_READS") == "1"
+        if args.backend == "fake" and (args.incremental or args.verify_incremental):
+            print("napoleon: --incremental applies to the civ6 backends only", file=sys.stderr)
+            return 2
         tag = "" if args.setup == "default" else f"{args.setup}-"
         name = f"{args.backend}-{tag}{args.agent}-{args.scenario}-{args.seed}.jsonl"
         out = args.continue_run or args.out or Path("runs") / name
@@ -753,12 +780,31 @@ def main(argv: list[str] | None = None) -> int:
                 from napoleon.civ6.live import connect
 
                 saves = {**DEFAULT_SAVES, **saves}
-                backend = connect(saves, port=args.port, max_turns=args.turns, attach=args.attach)
+                # Only the options that were asked for, so a plain run calls connect() as before.
+                options: dict[str, Any] = {}
+                if args.incremental:
+                    options["incremental"] = True
+                if args.verify_incremental:
+                    options["verify"] = args.verify_incremental
+                if profile_reads:
+                    options["profile_reads"] = True
+                backend = connect(
+                    saves, port=args.port, max_turns=args.turns, attach=args.attach, **options
+                )
             else:
+                from napoleon.civ6.profile import ReadProfiler
                 from napoleon.civ6.scripted import ScriptedSource
 
                 saves = saves or {args.scenario: "napoleon_default"}
-                backend = Civ6Backend(ScriptedSource(), saves, max_turns=args.turns)
+                profiler = ReadProfiler() if profile_reads else None
+                backend = Civ6Backend(
+                    profiler.wrap(ScriptedSource()) if profiler else ScriptedSource(),
+                    saves,
+                    max_turns=args.turns,
+                    incremental=args.incremental,
+                    verify=args.verify_incremental,
+                    profiler=profiler,
+                )
         env = CivEnv(backend)
         try:
             agent = build_agent(args)

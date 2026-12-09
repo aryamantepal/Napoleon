@@ -262,6 +262,80 @@ is not:
   architectures with each other first.
 - **Cost.** Napoleon counts steps, model calls, tokens and cost per step, not tool calls.
 
+## Snapshot cost
+
+After every action the backend reads the game again: about 18 civ6-mcp calls, one map read per
+unit and city, one production read per city and the district advisor for idle cities. HANDOFF
+puts that at about 11 s per action (#92). Two flags measure it and cut it. Both are off by
+default, so a run without them reads the whole game after every action as before.
+
+- `--profile-reads` (or `NAPOLEON_PROFILE_READS=1`) prints one line per game read and action,
+  plus one per snapshot, to stderr, so they land in the run's `.log`:
+  `PROFILE kind=read name=get_units ms=412.3 phase=after:move`. `phase` is the action the read
+  follows (`first` for the first snapshot, `refresh` after a refused action).
+  `python -m napoleon.civ6.profile RUN.log` turns the lines into the tables below.
+- `--incremental` re-reads only what an action can have changed and keeps the rest from the
+  last read. The action to reads map is `PLANS` in `napoleon/civ6/incremental.py`, one table
+  with a comment on each entry that isn't obvious. Moves, orders, production, research,
+  civics, policies, purchases, improvements and trade routes are partial; `found_city`,
+  attacks, `set_government` and `end_turn` read everything, and so does any refused action.
+  A move that changes gold, techs, contacts or the unit list (a goody hut, a first meeting)
+  widens itself to a full read and logs `incremental: after:move changed overview.gold; reading
+  everything`. The snapshot goes through the same `translate` as a full read.
+- `--verify-incremental` implies `--incremental` and also does a cold full read after every
+  action. On a difference it logs `incremental MISMATCH after:<action>: snapshot [fields]; lookup
+  [fields]; raw [fields]` to the `.log` and plays on with the full read.
+  `--verify-incremental raise` stops the run instead. The verification reads are not in the
+  profile, so one run gives both the timing and the mismatch count.
+
+`ScriptedSource` cannot show fog, goody huts, first contact, border growth, yields that change
+with improvements or policies, tech boosts or strategic resources, so the tests prove the
+mechanism and the table's shape, not the live side effects. The live checks below do.
+
+### Profile one live greedy turn (baseline)
+
+Load a mid-game position, not turn 1, so there are several cities and units (a turn 1 game has
+two units and reads little). With the game open on it:
+
+```
+scripts/live-run.sh greedy --profile-reads --max-steps 25
+.venv/bin/python -m napoleon.civ6.profile runs/baseline/greedy-<UTC time>.log
+```
+
+25 steps is a turn or two. The summary prints the three tables below and the mean snapshot
+time after a non-end-turn action. Paste them here, with the turn, the number of cities and
+units, and the commit.
+
+| read | calls | mean ms | total s | share |
+|---|---:|---:|---:|---:|
+| | | | | |
+
+| action | calls | mean ms |
+|---|---:|---:|
+| | | |
+
+| snapshot | after | n | mean ms | mean reads |
+|---|---|---:|---:|---:|
+| | | | | |
+
+Baseline: mean snapshot after a non-end-turn action: ____ ms (turn __, __ cities, __ units).
+
+### Acceptance for `--incremental` (#92)
+
+1. From the same position, `scripts/live-run.sh greedy --incremental --profile-reads --max-steps
+   25`, and summarise the log. Fill in the same tables under "Incremental".
+2. Play 50 turns from a new game with both flags:
+   `scripts/live-run.sh greedy --verify-incremental --profile-reads --turns 51 --allow-mismatch`
+   (the turn limit differs from CivBench's, which the preflight records). Then
+   `grep -c "incremental MISMATCH" runs/baseline/greedy-<UTC time>.log` must print `0`, and
+   `grep "reading everything" ...` shows how often a move widened to a full read.
+3. Passing means the mean snapshot time after a non-end-turn action is at least 3x lower than
+   the baseline, and zero mismatches in the 50-turn game. Record both numbers in the PR. If a
+   mismatch shows up, the log names the fields; widen that action's entry in `PLANS` and
+   rerun. After it passes, `--incremental` can become the default.
+
+Incremental: mean snapshot after a non-end-turn action: ____ ms; mismatches in 50 turns: __.
+
 ## First-session checks
 
 These are assumptions in the code that only the live game can confirm. Load a
@@ -300,7 +374,8 @@ The numbered notes below say what each check does, for fixing a failure by hand.
    event text comes back and the barbarian's hp or tile changes in the next snapshot.
 5. **Snapshot cost.** Time one `snapshot()` on turn 1 and turn 50. It makes one map
    read per unit and city plus one production read per city; if it's slow, switch to
-   civ6-mcp's strategic map read.
+   civ6-mcp's strategic map read. See [Snapshot cost](#snapshot-cost) for per-read timing and
+   the incremental refresh.
 6. **Fog.** Confirm foreign units in snapshots are only ones the player can see.
 
 7. **Builders.** civ6-mcp's units read fills `valid_improvements` and `build_charges`;

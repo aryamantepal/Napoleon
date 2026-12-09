@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
-from collections.abc import Awaitable, Mapping
-from typing import Any, TypeVar
+import sys
+from collections.abc import Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from napoleon.civ6.coords import axial_to_offset
+from napoleon.civ6.incremental import (
+    CITY_SIGHT,
+    FULL,
+    PLACEMENT_RANGE,
+    UNIT_SIGHT,
+    WARM_FULL,
+    Plan,
+    Read,
+    ReadCache,
+    action_key,
+    is_dirty,
+    plan_for,
+    surprise,
+)
 from napoleon.civ6.names import (
     civic_type,
     government_type,
@@ -36,6 +52,9 @@ from napoleon.schema import (
     UnitCommand,
 )
 
+if TYPE_CHECKING:
+    from napoleon.civ6.profile import ReadProfiler
+
 T = TypeVar("T")
 
 # The starting saves ``--backend civ6`` loads by scenario unless ``--save`` says otherwise
@@ -57,8 +76,6 @@ GROUND_CONTROL_TURNS = 330  # CivBench's turn budget at Quick speed
 
 # Districts that get placement reads: the goal districts greedy builds, and two more.
 PLACED_DISTRICTS = ("campus", "commercial_hub", "industrial_zone", "holy_site")
-CITY_SIGHT = 3
-UNIT_SIGHT = 2
 MAX_EVENT_CHARS = 2000
 
 
@@ -73,6 +90,13 @@ class Civ6Backend:
     civ6-mcp is async; this class owns an event loop and runs each call to completion,
     so it fits the synchronous ``GameBackend`` protocol. Pass ``loop`` when the source
     was built on an existing loop (``napoleon.civ6.live`` does this).
+
+    By default every action is followed by a full re-read of the game. ``incremental=True``
+    re-reads only what the action can have changed (``napoleon.civ6.incremental.PLANS``) and
+    reuses the last read for the rest. ``verify`` (``"log"`` or ``"raise"``) also does the
+    full read after every action, compares the two snapshots and their lookups, and on a
+    difference logs it (and carries on with the full read) or raises ``IncrementalMismatch``.
+    ``profiler`` times every read (``napoleon.civ6.profile``).
     """
 
     def __init__(
@@ -83,17 +107,28 @@ class Civ6Backend:
         max_turns: int | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
         attach: bool = False,
+        incremental: bool = False,
+        verify: Literal["log", "raise"] | None = None,
+        profiler: ReadProfiler | None = None,
+        log: Callable[[str], None] | None = None,
     ) -> None:
         self.source = source
         self.attach_only = attach
         self.saves = dict(saves)
         self.max_turns = max_turns
         self.loop = loop or asyncio.new_event_loop()
+        self.incremental = incremental or verify is not None
+        self.verify = verify
+        self.profiler = profiler
+        self.log = log or _stderr
+        self.mismatches = 0
         self._snap: Snapshot | None = None
         self._lookup = Lookup()
+        self._raw: RawState | None = None  # what the last refresh read, for the next one
+        self._cache = ReadCache()
+        self._pending = FULL  # what the next refresh reads again
+        self._phase = "first"  # for the profiler: what the next snapshot read follows
         self._ready = False
-        self._placement_turn = 0
-        self._placement_cache: dict[tuple[int, str], list[Any]] = {}
 
     def run(self, coro: Awaitable[T]) -> T:
         return self.loop.run_until_complete(coro)
@@ -101,11 +136,18 @@ class Civ6Backend:
     def attach(self) -> None:
         """Use the game already running instead of loading a save with ``reset``."""
         self._ready = True
+        self._forget()
+
+    def _forget(self) -> None:
         self._snap = None
+        self._raw = None
+        self._cache = ReadCache()
+        self._pending = FULL
 
     def refresh(self) -> None:
-        """Forget the cached snapshot so the next ``snapshot()`` reads the game again."""
+        """Forget the cached snapshot so the next ``snapshot()`` reads the whole game again."""
         self._snap = None
+        self._pending = FULL
 
     # GameBackend -----------------------------------------------------------------
 
@@ -119,24 +161,38 @@ class Civ6Backend:
         if is_error(result):
             raise RuntimeError(f"could not load {self.saves[scenario]!r}: {result}")
         self._ready = True
-        self._snap = None
+        self._forget()
 
     def snapshot(self) -> Snapshot:
         if not self._ready:
             raise RuntimeError("call reset() first")
         if self._snap is None:
-            raw = self.run(self._read())
-            self._snap, self._lookup = translate(raw, max_turns=self.max_turns)
+            self._snap, self._lookup = self._read_snapshot()
         return self._snap
+
+    def full_read(self) -> tuple[Snapshot, Lookup]:
+        """A snapshot from a cold full read: nothing cached is used and nothing is kept."""
+        raw = self.run(self._read_state(None, FULL, ReadCache()))
+        return translate(raw, max_turns=self.max_turns)
 
     def apply(self, action: Action) -> StepResult:
         before = self.snapshot()
+        plan = FULL
+        phase = "after:" + action_key(action, self._lookup)
+        if self.incremental and self._raw is not None:
+            plan = plan_for(action, self._raw, self._lookup)
+        if self.profiler:
+            self.profiler.phase = phase
         try:
             result = self.run(self._dispatch(action))
         finally:
             self._snap = None
+            self._pending = FULL  # an action that raised may have done anything
         if is_error(result) or "SILENT_FAILURE" in result or _stuck_move(result):
+            # A refused action should have changed nothing, but a move can stop halfway, so
+            # the next read is a full one.
             return StepResult(ok=False, error=_clip(result))
+        self._pending, self._phase = plan, phase
         after = self.snapshot()
         return StepResult(
             ok=True,
@@ -147,31 +203,131 @@ class Civ6Backend:
 
     # Reads -----------------------------------------------------------------------
 
-    async def _read(self) -> RawState:
-        s = self.source
-        overview = await s.get_game_overview()
-        units = await s.get_units()
-        cities, _ = await s.get_cities()
-        tech = await s.get_tech_civics()
-        diplomacy = await s.get_diplomacy()
-        blockers = await s.end_turn_blockers()
-        ready = await s.ready_unit_ids()
-        game_over = await s.check_game_over()
-        policies = await s.get_policies()
-        governments = await s.available_governments()
-        trade, destinations = await self._read_trade(units, cities)
+    def _read_snapshot(self) -> tuple[Snapshot, Lookup]:
+        """Read the game, all of it or what the last action made stale, and translate it."""
+        plan, phase = self._pending, self._phase
+        self._pending, self._phase = FULL, "refresh"
+        prof = self.profiler
+        if prof:
+            prof.begin(phase)
+        prev = self._raw if self.incremental and plan is not FULL else None
+        mode = "full" if prev is None else "incremental"
+        if prev is None:
+            plan = FULL
+            if self.incremental:
+                self._cache = ReadCache()  # a full read in this mode starts cold
+            else:
+                plan = WARM_FULL  # the default mode keeps district placements for the turn
+        raw = self.run(self._read_state(prev, plan, self._cache))
+        if prev is not None and plan.watch and (changed := surprise(plan, prev, raw)):
+            self.log(f"incremental: {phase} changed {', '.join(changed)}; reading everything")
+            self._cache = ReadCache()
+            raw, mode = self.run(self._read_state(None, FULL, self._cache)), "escalated"
+        snap, look = translate(raw, max_turns=self.max_turns)
+        if self.verify and mode != "full":
+            snap, look, raw = self._verified(phase, snap, look, raw)
+        self._raw = raw
+        if prof:
+            prof.end(mode)
+        return snap, look
 
+    def _verified(
+        self, phase: str, snap: Snapshot, look: Lookup, raw: RawState
+    ) -> tuple[Snapshot, Lookup, RawState]:
+        """Compare an incremental read with a cold full one. On a difference: log it and carry
+        on with the full read, or raise (``verify="raise"``)."""
+        cache = ReadCache()
+        if self.profiler:
+            self.profiler.pause()  # the check is not part of what a refresh costs
+        try:
+            full_raw = self.run(self._read_state(None, FULL, cache))
+        finally:
+            if self.profiler:
+                self.profiler.resume()
+        full_snap, full_look = translate(full_raw, max_turns=self.max_turns)
+        if snap == full_snap and look == full_look:
+            return snap, look, raw
+        self.mismatches += 1
+        message = (
+            f"incremental MISMATCH {phase}: "
+            f"snapshot {_differ(snap, full_snap)}; lookup {_differ(look, full_look)}; "
+            f"raw {_differ(raw, full_raw)}"
+        )
+        if self.verify == "raise":
+            raise IncrementalMismatch(message)
+        self.log(message)
+        self._cache = cache
+        return full_snap, full_look, full_raw
+
+    async def _read_state(self, prev: RawState | None, plan: Plan, cache: ReadCache) -> RawState:
+        """Read what ``plan`` says is stale; take the rest from ``prev``. A full read is
+        ``prev=None`` with ``FULL`` (or ``WARM_FULL``), so both paths run the same code."""
+        s = self.source
+
+        def stale(read: Read) -> bool:
+            return read in plan.reads
+
+        def old(name: str) -> Any:
+            return getattr(prev, name)
+
+        overview = await s.get_game_overview() if stale(Read.OVERVIEW) else old("overview")
+        units = await s.get_units() if stale(Read.UNITS) else old("units")
+        cities = (await s.get_cities())[0] if stale(Read.CITIES) else old("cities")
+        tech = await s.get_tech_civics() if stale(Read.TECH) else old("tech")
+        diplomacy = await s.get_diplomacy() if stale(Read.DIPLOMACY) else old("diplomacy")
+        if stale(Read.BLOCKERS):
+            blockers = await s.end_turn_blockers()
+            ready = await s.ready_unit_ids()
+        else:
+            blockers, ready = old("blockers"), old("ready_units")
+        game_over = await s.check_game_over() if stale(Read.GAME_OVER) else old("game_over")
+        if stale(Read.POLICIES):
+            policies = await s.get_policies()
+            governments = await s.available_governments()
+        else:
+            policies, governments = old("policies"), old("governments")
+        if stale(Read.TRADE):
+            trade, destinations = await self._read_trade(units, cities)
+        else:
+            trade, destinations = old("trade"), old("trade_destinations")
+
+        # Where the acting unit ended up, so the map areas along its path count as changed.
+        dest = next(((u.x, u.y) for u in units if u.unit_id == plan.unit_id), None)
         centers: dict[tuple[int, int], int] = {}
         for c in cities:
             centers[(c.x, c.y)] = max(centers.get((c.x, c.y), 0), CITY_SIGHT)
         for u in units:
             centers[(u.x, u.y)] = max(centers.get((u.x, u.y), 0), UNIT_SIGHT)
         tiles: list[Any] = []
+        areas: dict[tuple[int, int, int], list[Any]] = {}
         for (x, y), radius in sorted(centers.items()):
-            tiles += await s.get_map_area(x, y, radius)
+            area = None if stale(Read.TILES) else cache.tiles.get((x, y, radius))
+            if area is None or is_dirty(plan, dest, (x, y), radius):
+                area = await s.get_map_area(x, y, radius)
+            areas[(x, y, radius)] = area
+            tiles += area
+        cache.tiles = areas
 
-        production = {c.city_id: await s.list_city_production(c.city_id) for c in cities}
-        placements = await self._read_placements(cities, production, overview.turn)
+        before: dict[int, list[Any]] = {} if prev is None else prev.production
+        production: dict[int, list[Any]] = {}
+        for c in cities:
+            if (
+                stale(Read.PRODUCTION)
+                or (plan.city and c.city_id == plan.city_id)
+                or c.city_id not in before
+            ):
+                production[c.city_id] = await s.list_city_production(c.city_id)
+            else:
+                production[c.city_id] = before[c.city_id]
+
+        if stale(Read.ADVISOR):
+            cache.placements = {}
+        else:
+            for c in cities:
+                if is_dirty(plan, dest, (c.x, c.y), PLACEMENT_RANGE):
+                    for key in [k for k in cache.placements if k[0] == c.city_id]:
+                        del cache.placements[key]
+        placements = await self._read_placements(cities, production, overview.turn, cache)
         return RawState(
             overview=overview,
             units=units,
@@ -191,15 +347,19 @@ class Civ6Backend:
         )
 
     async def _read_placements(
-        self, cities: list[Any], production: dict[int, list[Any]], turn: int
+        self,
+        cities: list[Any],
+        production: dict[int, list[Any]],
+        turn: int,
+        cache: ReadCache,
     ) -> dict[int, dict[str, list[Any]]]:
         """District placements, for cities with nothing in production only (the read costs a
         game query per district, and production can only change then). Answers are kept for
         the turn: the snapshot is read again after every action. A failed or refused read
         (the Lua is unverified on the base game) drops that district, not the snapshot.
         """
-        if turn != self._placement_turn:
-            self._placement_turn, self._placement_cache = turn, {}
+        if turn != cache.placement_turn:
+            cache.placement_turn, cache.placements = turn, {}
         out: dict[int, dict[str, list[Any]]] = {}
         for c in cities:
             if short(getattr(c, "currently_building", None)):
@@ -211,14 +371,14 @@ class Civ6Backend:
                 if name not in PLACED_DISTRICTS:
                     continue
                 key = (c.city_id, name)
-                if key not in self._placement_cache:
+                if key not in cache.placements:
                     try:
                         found = await self.source.get_district_advisor(c.city_id, o.item_name)
                     except Exception:
                         found = []
-                    self._placement_cache[key] = found if isinstance(found, list) else []
-                if self._placement_cache[key]:
-                    out.setdefault(c.city_id, {})[name] = self._placement_cache[key]
+                    cache.placements[key] = found if isinstance(found, list) else []
+                if cache.placements[key]:
+                    out.setdefault(c.city_id, {})[name] = cache.placements[key]
         return out
 
     async def _read_trade(
@@ -306,6 +466,26 @@ class Civ6Backend:
             case EndTurn():
                 return await s.end_turn()
         raise TypeError(f"unsupported action {action!r}")
+
+
+class IncrementalMismatch(AssertionError):
+    """An incremental snapshot differs from a full read (``verify="raise"``)."""
+
+
+def _stderr(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def _differ(a: Any, b: Any) -> str:
+    """Names of the fields that differ between two models or dataclasses, for the log."""
+    names = list(type(a).model_fields) if hasattr(type(a), "model_fields") else None
+    if names is None:
+        names = [f.name for f in dataclasses.fields(a)]
+    bad = [n for n in names if getattr(a, n) != getattr(b, n)]
+    if "legal_actions" in bad:
+        have, want = {repr(x) for x in a.legal_actions}, {repr(x) for x in b.legal_actions}
+        bad.append(f"extra={sorted(have - want)[:3]} missing={sorted(want - have)[:3]}")
+    return "[" + ", ".join(bad) + "]"
 
 
 def _stuck_move(result: str) -> bool:

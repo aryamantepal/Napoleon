@@ -10,6 +10,7 @@ action mapping end to end.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from types import SimpleNamespace as NS
 
 PLAYER = 0
@@ -153,7 +154,9 @@ class ScriptedSource:
         for u in self.units.values():
             if u.unit_type == "UNIT_BUILDER":
                 u.valid_improvements = self._valid_improvements(u)
-        return list(self.units.values())
+        # Copies, as civ6-mcp builds new dataclasses on every read: a caller that keeps an
+        # earlier read must not see later actions in it.
+        return deepcopy(list(self.units.values()))
 
     def _feature_at(self, x: int, y: int) -> str | None:
         return None if (x, y) in self.cleared else _feature(x, y)
@@ -171,7 +174,7 @@ class ScriptedSource:
         return [] if "MOUNTAIN" in terrain or "OCEAN" in terrain else ["IMPROVEMENT_FARM"]
 
     async def get_cities(self) -> tuple[list[NS], list[str]]:
-        return list(self.cities.values()), []
+        return deepcopy(list(self.cities.values())), []
 
     async def get_tech_civics(self) -> NS:
         def opts(rows: list[tuple[str, str, int]], field: str) -> list[NS]:
