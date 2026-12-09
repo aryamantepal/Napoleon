@@ -39,6 +39,10 @@ so its fingerprint does not move.
 napoleon sprt --new direct+turn_log+diary --base direct+turn_log --kind ablation \
     --model qwen3:8b --no-think --turns 20 --max-steps 100
 
+# A new agent, against an agent the base branch has
+napoleon sprt --new turnplan --base direct --kind ablation \
+    --model qwen3:8b --no-think --turns 20 --max-steps 300
+
 # A change to existing behaviour, against the code it replaces
 napoleon sprt --new greedy --base greedy --base-ref origin/main --kind non-regression
 napoleon sprt --new direct --base direct --base-ref origin/main --kind gainer --model qwen3:8b
@@ -101,6 +105,10 @@ request's:
   same agent with a strict subset of its flags, and the test must have reached a decision. A new
   opt-in behaviour has to be measured, but it need not win. The default behaviour beside it is
   unchanged, because its fingerprint did not move.
+- **New agents.** A new agent's flagless probe has no smaller probe of its own agent, so its
+  `ablation` report stands against a current probe of an agent the base branch already has (not
+  the engine, and not another new agent). Any decision passes, as above: `--agent` opts in, so
+  no existing behaviour changed. Its flagged probes are then ablated against it as usual.
 - **Removed probes** need nothing.
 - **Engine changes.** The `engine` probe plays a fixed seeded random policy that lives in
   `probes.py`, not in `napoleon.agents`, so its fingerprint moves only when the game does. When
