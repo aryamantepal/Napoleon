@@ -64,7 +64,7 @@ CIVBENCH = Settings(
     turn_limit=330,
 )
 
-# CivBench's three scenarios (civ6-mcp's evals/scenarios.py at dd20190), checked when the napoleon
+# CivBench's three scenarios (civ6-mcp's evals/scenarios.py at b7b07ea), checked when the napoleon
 # command has ``--scenario NAME``. The leaders are the type names in civ6-mcp's saves; the leader
 # stands in for the civilization, whose type name (Babylon's is CIVILIZATION_BABYLON_STK in the
 # save) has not been read from a live game.

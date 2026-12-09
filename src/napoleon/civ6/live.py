@@ -30,49 +30,24 @@ print("{sentinel}")
 """
 
 
-# civ6-mcp's Lua assumes Gathering Storm. On the base game, expansion methods such as
-# Player:GetFavor, City:GetCulturalIdentity and Game.GetEras are nil, and calling them
-# fails the whole read. Guarded calls give a default instead. The prelude goes on the
-# script's first line so error line numbers stay the same.
-BASE_GAME_PRELUDE = (
-    "local function __napEras() "
-    "if Game.GetEras then return Game.GetEras() end "
-    "local era = Players[Game.GetLocalPlayer()]:GetEra() "
-    "local zero = function() return 0 end "
-    "return {GetCurrentEra = function() return era end, GetPlayerCurrentScore = zero, "
-    "GetPlayerDarkAgeThreshold = zero, GetPlayerGoldenAgeThreshold = zero} end "
+# civ6-mcp reads units through ``execute_read``, which runs in the GameCore Lua state, but
+# its units query was written for InGame. There ``UnitManager.CanStartOperation`` is nil:
+# "function expected instead of nil" on every turn a ranged unit had an enemy in range
+# beyond distance 1, which failed the post-turn snapshot. civ6-mcp b7b07ea still does this
+# (``GameState._take_snapshot`` and ``build_units_query``), so this rewrites each
+# ``X.CanStartOperation(...)`` call to ``__napCanStart(X, ...)``. An operation the engine
+# cannot confirm counts as not startable. The base-game guards for ``GetFavor``,
+# ``GetCulturalIdentity``, ``GetGrievancesAgainst`` and ``Game.GetEras`` live in civ6-mcp now.
+# The helper passes every argument and every return value through when the method exists,
+# and goes on the script's first line so error line numbers stay the same.
+CAN_START_PRELUDE = (
+    "local function __napCanStart(o, ...) "
+    "local f = o and o.CanStartOperation if f then return f(...) end return false end "
 )
-# Methods that are nil in some Lua states, and what a guarded call returns when the
-# method is missing. Some are expansion-only (Player:GetFavor, City:GetCulturalIdentity).
-# Some are missing from the GameCore state that execute_read uses: there
-# UnitManager.CanStartOperation is nil, so civ6-mcp's post-turn units query failed on
-# every turn a ranged unit had an enemy in range beyond distance 1. An operation the
-# engine cannot confirm counts as not startable. Method calls (``o:M(...)``) and dot
-# calls (``o.M(...)``) are both guarded.
-EXPANSION_METHODS = {
-    "GetFavor": "0",
-    "GetCulturalIdentity": "nil",
-    "GetGrievancesAgainst": "0",
-    "CanStartOperation": "false",
-}
-# __napCall guards a method call, __napDot a call without self. Both pass every argument
-# and every return value through when the method exists.
-CALL_PRELUDE = (
-    "local function __napCall(o, m, d, ...) "
-    "local f = o[m] if f then return f(o, ...) end return d end "
-    "local function __napDot(o, m, d, ...) "
-    "local f = o and o[m] if f then return f(...) end return d end "
-)
-_GUARDED_CALL = re.compile(r"([:.])(" + "|".join(EXPANSION_METHODS) + r")[ \t]*\(")
+# A plain name before the dot (``UnitManager``, ``CityManager``), not ``a.b.`` or ``f().``.
+_CAN_START_CALL = re.compile(r"(?<![\w.:\]\)])([A-Za-z_]\w*)\.CanStartOperation[ \t]*\(")
 _NO_ARGS = re.compile(r"\s*\)")
 _LONG_OPEN = re.compile(r"\[(=*)\[")
-_LUA_KEYWORDS = frozenset(
-    re.findall(
-        r"\w+",
-        "and break do else elseif end false for function goto if in local nil not or "
-        "repeat return then true until while",
-    )
-)
 
 
 def _mask_lua(code: str) -> str:
@@ -113,100 +88,23 @@ def _long_end(code: str, opener: re.Match) -> int:
     return len(code) if at < 0 else at + len(close)
 
 
-def _open_of(s: str, close_at: int) -> int:
-    """The index of the bracket that opens the group closing at ``close_at``, or -1."""
-    depth = 0
-    for k in range(close_at, -1, -1):
-        if s[k] in ")]}":
-            depth += 1
-        elif s[k] in "([{":
-            depth -= 1
-            if depth == 0:
-                return k
-    return -1
+def guard_can_start(code: str) -> str:
+    """Rewrite each ``X.CanStartOperation(`` call to ``__napCanStart(X, ``, line for line."""
+    pieces: list[str] = []
+    at = 0
+    for m in _CAN_START_CALL.finditer(_mask_lua(code)):
+        args = (
+            "" if _NO_ARGS.match(code, m.end()) else ", "
+        )  # read from code: the mask blanks strings
+        pieces += [code[at : m.start()], f"__napCanStart({m[1]}{args}"]
+        at = m.end()
+    if not pieces:
+        return code
+    return CAN_START_PRELUDE + "".join(pieces) + code[at:]
 
 
-def _receiver_start(s: str, end: int) -> int:
-    """Where the receiver of the call at ``s[end]`` (a ``:`` or ``.``) starts, or -1.
-
-    Walks back over names, dots, colons and balanced ``()``/``[]`` groups, so
-    ``Players[me]``, ``a.b`` and ``p:GetDiplomacy()`` are each one receiver.
-    """
-    pos = end
-    while True:
-        c = s[pos - 1] if pos else ""
-        if c in (")", "]"):
-            pos = _open_of(s, pos - 1)
-            if pos < 0:
-                return -1
-            before = s[pos - 1] if pos else ""
-            if s[pos] == "(" and not (before.isalnum() or before in "_)]"):
-                return pos  # a parenthesised expression, not a call
-            if before.isalnum() or before == "_":
-                j = pos
-                while j and (s[j - 1].isalnum() or s[j - 1] == "_"):
-                    j -= 1
-                if s[j:pos] in _LUA_KEYWORDS:
-                    return pos
-        elif c.isalnum() or c == "_":
-            j = pos
-            while j and (s[j - 1].isalnum() or s[j - 1] == "_"):
-                j -= 1
-            if s[j:pos] in _LUA_KEYWORDS or s[j].isdigit():
-                return -1
-            pos = j
-            if pos and s[pos - 1] in ".:" and not s.startswith("..", pos - 2):
-                pos -= 1
-            else:
-                return pos
-        else:
-            return -1
-
-
-def _guard_calls(code: str) -> str:
-    """Rewrite each guarded call to ``__napCall``/``__napDot``, one line stays one line."""
-    searched = 0
-    while True:
-        masked = _mask_lua(code)
-        m = _GUARDED_CALL.search(masked, searched)
-        while m and ((start := _receiver_start(masked, m.start())) < 0 or _defines(masked, start)):
-            m = _GUARDED_CALL.search(masked, m.end())
-        if not m:
-            return code
-        sep, method = m[1], m[2]
-        helper = "__napCall" if sep == ":" else "__napDot"
-        head = f'{helper}({code[start : m.start()]}, "{method}", {EXPANSION_METHODS[method]}'
-        # Read from the code: the mask blanks strings. The ``)`` and any newline before it
-        # stay where they are.
-        if not _NO_ARGS.match(code, m.end()):
-            head += ", "
-        if start and (code[start - 1].isalnum() or code[start - 1] == "_"):
-            head = " " + head  # ``return(p):GetFavor()``
-        code = code[:start] + head + code[m.end() :]
-        searched = start
-
-
-def _defines(s: str, start: int) -> bool:
-    """Whether the name at ``s[start]`` follows ``function``: a definition, not a call."""
-    head = s[:start].rstrip()
-    before = head[-9:-8]
-    return head.endswith("function") and not (before.isalnum() or before == "_")
-
-
-def base_game_lua(code: str) -> str:
-    """Make civ6-mcp's Lua run on the base game, without the expansions."""
-    prelude = ""
-    guarded = _guard_calls(code)
-    if guarded != code:
-        prelude += CALL_PRELUDE
-    if "Game.GetEras()" in guarded:
-        prelude += BASE_GAME_PRELUDE
-        guarded = guarded.replace("Game.GetEras()", "__napEras()")
-    return prelude + guarded
-
-
-class BaseGameConnection:
-    """A civ6-mcp ``GameConnection`` that runs its Lua through ``base_game_lua``."""
+class GuardedConnection:
+    """A civ6-mcp ``GameConnection`` that runs its Lua through ``guard_can_start``."""
 
     def __init__(self, conn: Any) -> None:
         self._conn = conn
@@ -215,13 +113,13 @@ class BaseGameConnection:
         return getattr(self._conn, name)
 
     async def execute_read(self, code: str, *args: Any, **kwargs: Any) -> Any:
-        return await self._conn.execute_read(base_game_lua(code), *args, **kwargs)
+        return await self._conn.execute_read(guard_can_start(code), *args, **kwargs)
 
     async def execute_write(self, code: str, *args: Any, **kwargs: Any) -> Any:
-        return await self._conn.execute_write(base_game_lua(code), *args, **kwargs)
+        return await self._conn.execute_write(guard_can_start(code), *args, **kwargs)
 
     async def execute_in_state(self, state: Any, code: str, *args: Any, **kwargs: Any) -> Any:
-        return await self._conn.execute_in_state(state, base_game_lua(code), *args, **kwargs)
+        return await self._conn.execute_in_state(state, guard_can_start(code), *args, **kwargs)
 
 
 # Policies the stopgap slots first, best first; anything else of the right type follows.
@@ -382,10 +280,10 @@ class LiveSource:
     async def _start_load(self, save_name: str) -> str:
         """Find a save in the game's own list and start loading it.
 
-        Not civ6-mcp's ``load_game_save``: on macOS the game lists saves with their
-        ``.Civ6Save`` extension, civ6-mcp matches the bare name, misses, and falls
-        back to killing and relaunching the game to load through the menus. This
-        matches either form and never touches the game process.
+        Not civ6-mcp's ``load_game_save``. Since b7b07ea that also matches the save with
+        or without its ``.Civ6Save`` extension (macOS lists it with), but when the
+        list has no match it falls back to killing and relaunching the game to load
+        through the menus. This matches either form and never touches the game process.
         """
         conn = self._gs.conn
         sentinel = self._lq.SENTINEL
@@ -615,5 +513,5 @@ def connect(
     loop = asyncio.new_event_loop()
     conn = GameConnection(host=host, port=port)
     loop.run_until_complete(conn.connect())
-    source = LiveSource(GameState(BaseGameConnection(conn)), lq)
+    source = LiveSource(GameState(GuardedConnection(conn)), lq)
     return Civ6Backend(source, saves, max_turns=max_turns, loop=loop, attach=attach)
