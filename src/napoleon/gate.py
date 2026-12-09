@@ -9,7 +9,9 @@ compares the lock on the base branch with the pull request's and requires:
 - **Added probes.** For every new probe, one SPRT report of kind ``ablation`` against a probe
   of the same agent with a strict subset of its flags, both at the new code, that reached a
   decision (H0 or H1). An opt-in condition must be measured; it need not win, because the
-  default behaviour it sits beside is unchanged (its fingerprint did not move).
+  default behaviour it sits beside is unchanged (its fingerprint did not move). A new agent's
+  flagless probe has no such probe to stand against, so it is measured against a probe of an
+  agent the base branch already has (a new agent is opt-in too: ``--agent`` picks it).
 - **Engine changes.** When the ``engine`` probe moves, the game itself changed, and agent
   fingerprints may move with it without any agent changing. Such a pull request may not change
   any other code under ``src/`` or ``models/`` (an engine change comes alone, so every agent
@@ -168,9 +170,12 @@ def check(
         else:
             v.note(f"{what}: passed, see {hit}")
 
+    known = {str(e.get("agent")) for e in base.values()} - {ENGINE}
     for n in added:
         problems = []
         found: tuple[Path, SPRTReport] | None = None
+        agent = str(head[n].get("agent"))
+        first = agent not in known and not flags_of(head[n])  # a new agent's flagless probe
         for path, r in reports:
             if r.new.probe != n or r.test.kind != "ablation":
                 continue
@@ -178,12 +183,17 @@ def check(
                 problems.append(f"{path}: new side is not the current code")
                 continue
             parent = head.get(r.base.probe)
-            if (
-                parent is None
-                or parent.get("agent") != head[n].get("agent")
-                or not flags_of(parent) < flags_of(head[n])
-                or r.base.fingerprint != _fp(head, r.base.probe)
-            ):
+            if parent is None or r.base.fingerprint != _fp(head, r.base.probe):
+                problems.append(f"{path}: base side is not a current probe")
+                continue
+            other = str(parent.get("agent"))
+            if first and other not in known:
+                problems.append(
+                    f"{path}: base side must be a probe of an agent the base branch has "
+                    f"(`{agent}` is a new agent)"
+                )
+                continue
+            if not first and (other != agent or not flags_of(parent) < flags_of(head[n])):
                 problems.append(
                     f"{path}: base side must be a current probe of the same agent with fewer flags"
                 )
@@ -203,8 +213,9 @@ def check(
         else:
             path, r = found
             s = r.summary
+            what = f"new agent `{agent}`'s probe `{n}`" if first else f"new probe `{n}`"
             v.note(
-                f"new probe `{n}` against `{r.base.probe}`: {s.decision} after {s.games} games "
+                f"{what} against `{r.base.probe}`: {s.decision} after {s.games} games "
                 f"(+{s.wins} ={s.draws} -{s.losses}), see {path}"
             )
     return v

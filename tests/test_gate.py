@@ -193,6 +193,53 @@ def test_an_ablation_must_be_against_a_smaller_probe_of_the_same_agent():
         assert not check(lock(), head, [(P, r)]).ok
 
 
+PLAN = {"agent": "turnplan", "args": [], "fingerprint": "p1"}
+PLAN_K = {"agent": "turnplan", "args": ["--candidates", "3"], "fingerprint": "k1"}
+
+
+def test_a_new_agent_is_measured_against_an_agent_the_base_has():
+    head = lock(turnplan=PLAN)
+    assert not check(lock(), head, []).ok
+    r = report("turnplan", "p1", "direct", "d0", kind="ablation")
+    v = check(lock(), head, [(P, r)])
+    assert v.ok and any("new agent `turnplan`" in line and "`direct`" in line for line in v.lines)
+
+
+def test_a_new_agent_report_must_be_conclusive_and_current():
+    head = lock(turnplan=PLAN)
+    undecided = report("turnplan", "p1", "direct", "d0", kind="ablation", games=("win", "loss"))
+    stale_new = report("turnplan", "p0", "direct", "d0", kind="ablation")
+    stale_base = report("turnplan", "p1", "direct", "d9", kind="ablation")
+    not_ablation = report("turnplan", "p1", "direct", "d0", kind="gainer")
+    for r in (undecided, stale_new, stale_base, not_ablation):
+        assert not check(lock(), head, [(P, r)]).ok
+
+
+def test_a_new_agent_cannot_stand_against_itself_another_new_agent_or_the_engine():
+    head = lock(turnplan=PLAN, turnplan__candidates=PLAN_K, mastaba=dict(PLAN, agent="mastaba"))
+    for base, fp in (("turnplan+candidates", "k1"), ("mastaba", "p1"), ("engine", "e0")):
+        r = report("turnplan", "p1", base, fp, kind="ablation")
+        v = check(lock(), head, [(P, r)])
+        assert any("new probe `turnplan` has no" in line for line in v.lines), base
+
+
+def test_a_new_agents_flagged_probe_is_ablated_against_its_own_smaller_probe():
+    head = lock(turnplan=PLAN, turnplan__candidates=PLAN_K)
+    first = report("turnplan", "p1", "direct", "d0", kind="ablation")
+    good = report("turnplan+candidates", "k1", "turnplan", "p1", kind="ablation")
+    wrong = report("turnplan+candidates", "k1", "direct", "d0", kind="ablation")
+    assert check(lock(), head, [(P, first), (P, good)]).ok
+    assert not check(lock(), head, [(P, first), (P, wrong)]).ok
+
+
+def test_a_new_probe_of_a_known_agent_still_needs_its_own_agent():
+    head = lock(greedy__x={"agent": "greedy", "args": ["--x"], "fingerprint": "x2"})
+    assert not check(
+        lock(), head, [(P, report("greedy+x", "x2", "direct", "d0", kind="ablation"))]
+    ).ok
+    assert check(lock(), head, [(P, report("greedy+x", "x2", "greedy", "g0", kind="ablation"))]).ok
+
+
 def test_removed_probes_need_nothing():
     v = check(lock(), lock(greedy=None), [])
     assert v.ok and any("removed" in line for line in v.lines)
