@@ -45,6 +45,7 @@ PROBE_TURNS = 60
 PROBE_MAX_STEPS = 1200
 
 END_TURN = '{"type":"end_turn"}'
+PLAN_MARK = '"orders": [<action>'  # a turn-plan prompt (agents.turnplan) shows its reply shape
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,8 @@ ENGINE = "engine"
 # market, or market and granary, changes nothing at any length: the campus and commercial hub
 # fix when the library and market come, and greedy never buys either. No probe plays the
 # culture goal (the CLI has no --goal). The engine probe keeps the default length.
+# The turnplan probes use ProbeClient's plan replies (three plans of legal actions, or one), so
+# they run the candidate scorer (agents.planscore) and a change to it moves the fingerprint.
 GREEDY_TURNS = 90
 PROBES: tuple[Probe, ...] = (
     Probe(ENGINE, ENGINE),
@@ -96,6 +99,8 @@ PROBES: tuple[Probe, ...] = (
     Probe("voyager", "voyager"),
     Probe("voyager+turn_log", "voyager", ("--turn-log",)),
     Probe("continual", "continual"),
+    Probe("turnplan", "turnplan"),
+    Probe("turnplan+candidates", "turnplan", ("--candidates", "3")),
 )
 BY_NAME = {p.name: p for p in PROBES}
 
@@ -113,7 +118,8 @@ class ProbeClient:
     Its policy is simple and total: on a prompt that lists legal actions it ends the turn when
     that is legal and otherwise tries each legal action once per turn, in order; on a ReAct
     prompt without the list it calls ``list_options`` first; anything else gets a small JSON
-    object with a note, which agents treat as an unusable or empty reply.
+    object with a note, which agents treat as an unusable or empty reply. A turn-plan prompt
+    (the turnplan agent's) gets three plans of legal actions, or one plan when it asks for one.
     """
 
     model = "probe"
@@ -133,8 +139,10 @@ class ProbeClient:
     def _reply(self, messages: list[Message]) -> str:
         last = messages[-1]["content"] if messages else ""
         lines = [ln for ln in last.splitlines() if ln.startswith('{"type"')]
+        system = messages[0]["content"] if messages else ""
+        if lines and PLAN_MARK in system:
+            return self._plans(lines, '{"plans"' in system)
         if not lines:
-            system = messages[0]["content"] if messages else ""
             if "list_options" in system and not last.startswith("Observation"):
                 return json.dumps({"thought": "look", "tool": "list_options", "args": {}})
             return json.dumps({"thought": "probe", "note": "probe"})
@@ -153,6 +161,18 @@ class ProbeClient:
         choice = END_TURN if END_TURN in lines else fresh[0]
         self._tried.append(choice)
         return json.dumps({"thought": "probe", "reasoning": "probe", "action": json.loads(choice)})
+
+    @staticmethod
+    def _plans(lines: list[str], several: bool) -> str:
+        """Plans of legal actions that differ in order and content: the first four, the last
+        four, and the first two followed by a repeat (the scorer prefers the first two)."""
+        acts = [json.loads(ln) for ln in lines if ln != END_TURN]
+        plans = [
+            {"goal": "first", "orders": acts[:4]},
+            {"goal": "last", "orders": acts[-4:]},
+            {"goal": "repeat", "orders": [*acts[:2], *acts[:1]]},
+        ]
+        return json.dumps({"plans": plans} if several else plans[0])
 
 
 class EnginePolicy:

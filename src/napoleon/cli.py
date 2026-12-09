@@ -103,6 +103,13 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="turnplan: LLM repairs of illegal orders per turn before greedy fallback (10)",
     )
+    llm.add_argument(
+        "--candidates",
+        type=int,
+        default=None,
+        metavar="K",
+        help="turnplan: ask for K plans in the one call and play the best by a cheap scorer (1)",
+    )
     cont = parser.add_argument_group("continual harness", "for --agent continual")
     cont.add_argument(
         "--bootstrap-from",
@@ -1109,6 +1116,7 @@ def _agent_options(args: argparse.Namespace) -> dict[str, Any]:
         "advisor_every": args.advisor_every,
         "turn_tokens": args.turn_tokens,
         "max_repairs": args.max_repairs,
+        "candidates": args.candidates,
         "batch": False if args.no_batch else None,
     }
 
