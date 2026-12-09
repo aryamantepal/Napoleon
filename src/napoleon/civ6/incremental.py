@@ -200,13 +200,25 @@ def plan_for(action: Action, raw: RawState, look: Lookup) -> Plan:
             reads.add(Read.TRADE)  # a trader's moves decide its route offers
         if isinstance(action, ImproveTile) and _tile(raw, unit.x, unit.y, "resource"):
             reads.add(Read.PRODUCTION)  # a connected strategic resource opens other lists
-        return replace(plan, reads=frozenset(reads), unit_id=uid, origin=(unit.x, unit.y))
+        near = plan.near
+        if isinstance(action, ImproveTile | RemoveFeature) and _last_charge(unit):
+            # The builder is used up, and what only it saw goes back to fog: as far as a
+            # unit sees, like a move.
+            near = MOVE_REACH
+        return replace(
+            plan, reads=frozenset(reads), near=near, unit_id=uid, origin=(unit.x, unit.y)
+        )
     if isinstance(action, SetProduction):
         origin = None if action.at is None else axial_to_offset(action.at)
         return replace(plan, city_id=action.city_id, origin=origin, near=_near(origin))
     if isinstance(action, Purchase):
         return replace(plan, city_id=action.city_id)
     return plan
+
+
+def _last_charge(unit: Any) -> bool:
+    charges = getattr(unit, "build_charges", None)
+    return charges is None or charges <= 1  # unknown: assume the builder may go
 
 
 def _near(origin: Offset | None) -> int | None:
@@ -226,12 +238,29 @@ def reach(plan: Plan, dest: Offset | None) -> int | None:
     return plan.near + moved
 
 
-def is_dirty(plan: Plan, dest: Offset | None, center: Offset, radius: int) -> bool:
-    """Whether the map area of ``radius`` around ``center`` may differ from the last read."""
+def is_dirty(
+    plan: Plan, dest: Offset | None, center: Offset, radius: int, *, square: bool = False
+) -> bool:
+    """Whether a tile within ``radius`` of ``center`` may differ from the last read.
+
+    ``square=True`` is for a civ6-mcp map area, which is a square of offset coordinates, not a
+    hex: its corners lie up to half again as far from ``center`` as ``radius``.
+    """
     r = reach(plan, dest)
     if r is None or plan.origin is None:
         return False
-    return distance(_axial(plan.origin), _axial(center)) <= radius + r
+    origin = _axial(plan.origin)
+    gap = distance(origin, _axial(center))
+    if gap <= radius + r:
+        return True
+    if not square or gap > 2 * radius + r:  # no tile of the square is that far from center
+        return False
+    cx, cy = center
+    return any(
+        distance(origin, _axial((x, y))) <= r
+        for y in range(cy - radius, cy + radius + 1)
+        for x in range(cx - radius, cx + radius + 1)
+    )
 
 
 def _axial(offset: Offset) -> Any:

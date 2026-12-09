@@ -302,7 +302,7 @@ class Civ6Backend:
         areas: dict[tuple[int, int, int], list[Any]] = {}
         for (x, y), radius in sorted(centers.items()):
             area = None if stale(Read.TILES) else cache.tiles.get((x, y, radius))
-            if area is None or is_dirty(plan, dest, (x, y), radius):
+            if area is None or is_dirty(plan, dest, (x, y), radius, square=True):
                 area = await s.get_map_area(x, y, radius)
             areas[(x, y, radius)] = area
             tiles += area

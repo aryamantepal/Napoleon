@@ -5,10 +5,11 @@ snapshot it gives must equal (pydantic ``==``, ``legal_actions`` included) a col
 the same game. ``ScriptedSource`` returns copies on every read, as civ6-mcp does, so a stale
 cached read shows up as a difference.
 
-What ``ScriptedSource`` cannot model, so nothing here tests it: fog and what a move reveals,
-goody huts, first contact, enemy units that move, border growth, yields that change with
-improvements or policies, tech boosts, strategic resources. ``test_a_surprise_widens_the_read``
-fakes only the game-visible part of a hut (gold and a new unit) to check the tripwire.
+The source runs with ``fog=True``, so a read shows what a move reveals or a used-up builder
+stops seeing, and buildings, improvements and policies change city yields. What it cannot
+model, so nothing here tests it: goody huts, first contact, enemy units that move, border
+growth, tech boosts, strategic resources. ``test_a_surprise_widens_the_read`` fakes only the
+game-visible part of a hut (gold and a new unit) to check the tripwire.
 """
 
 import asyncio
@@ -52,7 +53,7 @@ class Scene:
 
     def __init__(self, **backend_args) -> None:
         self.lines: list[str] = []
-        self.source = ScriptedSource()
+        self.source = ScriptedSource(fog=True)
         profiler = ReadProfiler(self.lines.append)
         self.backend = Civ6Backend(
             profiler.wrap(self.source),
@@ -303,6 +304,53 @@ def test_the_default_backend_still_reads_everything_each_time():
     backend.apply(UnitCommand(unit_id=snap.units[1].id, command="skip"))
     assert not any("name=incremental" in line for line in lines)
     assert all("name=full" in line for line in lines if "kind=snapshot" in line)
+
+
+# Fog: what an action shows or hides far from where it happened ------------------------
+
+
+def fogged(units: dict[int, tuple[int, int]], city: tuple[int, int] | None = None):
+    """A checked backend (``verify="raise"``) on a fogged game with no barbarian; the given
+    units (65537 the settler, 65538 the warrior) stand where asked, and a city if asked."""
+    source = ScriptedSource(barbarian_at=None, fog=True)
+    backend = Civ6Backend(source, SAVES, max_turns=200, verify="raise")
+    backend.reset("default", 0)
+    if city is not None:
+        source.units[65537].x, source.units[65537].y = city
+        asyncio.run(source.found_city(1))
+        source.give_builder(*city).unit_type = "UNIT_SETTLER"  # the settler stand-in below
+    for uid, (x, y) in units.items():
+        source.units[uid].x, source.units[uid].y = x, y
+    backend.refresh()
+    return source, backend
+
+
+def test_a_move_rereads_a_far_map_area_that_its_sight_reaches():
+    """The warrior steps onto a hill (sight 3) and sees (11, 4), the corner of the map area
+    around the settler at (13, 6). The two units are 7 tiles apart, past that area's radius
+    plus the reach, but civ6-mcp's map areas are squares, whose corners lie further out."""
+    source, backend = fogged({65538: (7, 3), 65537: (13, 6)})
+    assert (11, 4) not in source.revealed
+    to = coord_of(8, 3)
+    assert MoveUnit(unit_id=65538, to=to) in backend.snapshot().legal_actions
+    assert backend.apply(MoveUnit(unit_id=65538, to=to)).ok  # verify="raise" checks it
+    assert (11, 4) in source.revealed
+    assert backend.mismatches == 0
+
+
+def test_a_builder_used_up_takes_its_sight_with_it():
+    """A builder on a hill (sight 3) with one charge left builds a mine and is gone. (4, 7),
+    which only it saw, goes back to fog in the map area around the warrior at (6, 9)."""
+    source, backend = fogged({65538: (6, 9)}, city=(6, 3))
+    builder = source.give_builder(6, 4)
+    builder.build_charges = 1
+    backend.refresh()
+    tile = next(t for t in backend.snapshot().tiles if t.coord == coord_of(4, 7))
+    assert tile.visible
+    assert backend.apply(ImproveTile(unit_id=builder.unit_id, improvement="mine")).ok
+    tile = next(t for t in backend.snapshot().tiles if t.coord == coord_of(4, 7))
+    assert not tile.visible
+    assert backend.mismatches == 0
 
 
 # The table's own logic, where ScriptedSource has nothing to show ----------------------

@@ -288,9 +288,11 @@ default, so a run without them reads the whole game after every action as before
   `--verify-incremental raise` stops the run instead. The verification reads are not in the
   profile, so one run gives both the timing and the mismatch count.
 
-`ScriptedSource` cannot show fog, goody huts, first contact, border growth, yields that change
-with improvements or policies, tech boosts or strategic resources, so the tests prove the
-mechanism and the table's shape, not the live side effects. The live checks below do.
+The tests run `ScriptedSource(fog=True)`: a stand-in fog (units and cities see 2 tiles, 3 from a
+hill) and yields that buildings, improvements and policies change. It cannot show goody huts,
+first contact, border growth, tech boosts or strategic resources, and its fog and yields are
+not the game's, so the tests prove the mechanism and the table's shape, not every live side
+effect. The live checks below do.
 
 ### Profile one live greedy turn (baseline)
 
