@@ -13,7 +13,7 @@ from napoleon.fake.game import (
 from napoleon.hexgrid import distance
 from napoleon.schema import (
     ACTION_ADAPTER,
-    SCHEMA_VERSION,
+    SNAPSHOT_SCHEMA_VERSION,
     EndTurn,
     MakeTradeRoute,
     SetProduction,
@@ -62,7 +62,7 @@ def away_from(game, *cities, at_least):
 
 
 def test_schema_version_and_old_snapshots_load():
-    assert SCHEMA_VERSION == "0.7"
+    assert SNAPSHOT_SCHEMA_VERSION == "0.7"
     action = parse_action({"type": "make_trade_route", "unit_id": 4, "target_city_id": 9})
     assert action == MakeTradeRoute(unit_id=4, target_city_id=9)
     assert ACTION_ADAPTER.validate_json(action.model_dump_json()) == action

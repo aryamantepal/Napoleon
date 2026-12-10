@@ -23,8 +23,14 @@ that any step can be rebuilt:
 `Run.step_snapshots()` yields the rebuilt snapshot of every step and `Run.snapshot_at(step)`
 returns one; `Run.turn_snapshots()` still returns the first of each turn plus the final one.
 Files written before deltas have `snapshot` on turn-first steps only and no `delta`: their
-other steps rebuild to `None`, and every reader works on both kinds. Snapshots themselves did not
-change, so `SCHEMA_VERSION` is unchanged; an older Napoleon cannot read a file with `delta`.
+other steps rebuild to `None`, and every reader works on both kinds. A step with no delta leaves
+the key out, as before.
+
+The header and every `continue` line record the `schema_version` they were written with. It is
+0.8 since deltas (snapshots themselves did not change and still record 0.7), and a reader
+refuses a file from a newer schema with a message to upgrade Napoleon. Napoleon from before 0.8
+does not check: it fails with a validation error on the first step that has a `delta` or the
+first `continue` line.
 
 Size (measured): a full snapshot on every step would make a live Standard-map file 8 to 12
 times larger and a fake `civbench` file about 6 to 7 times, so deltas are used. Deltas add

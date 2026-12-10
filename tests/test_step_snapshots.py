@@ -6,21 +6,30 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ConfigDict, create_model
 from stubs import PickLegal
 
 from napoleon.agents import GreedyAgent
 from napoleon.agents.base import Decision
 from napoleon.agents.direct import DirectAgent
+from napoleon.cli import main
 from napoleon.compare_live import run_series
 from napoleon.env import CivEnv
 from napoleon.fake import FakeCivGame
 from napoleon.lessons.export import export
 from napoleon.llm import ScriptedClient
 from napoleon.metrics import compute_metrics
-from napoleon.recording import iter_records, load_run, snapshot_hash
+from napoleon.recording import (
+    ContinueRecord,
+    StepRecord,
+    inspect_resume,
+    iter_records,
+    load_run,
+    snapshot_hash,
+)
 from napoleon.replay import build_replay
 from napoleon.runner import run_game
-from napoleon.schema import Snapshot
+from napoleon.schema import SCHEMA_VERSION, Snapshot
 from napoleon.snapdelta import apply, diff
 
 
@@ -195,3 +204,49 @@ def test_export_has_one_record_per_step(tmp_path):
     later = next(r for r in sft if r["meta"]["step"] > 0 and r["meta"]["turn"] == 1)
     first = next(r for r in sft if r["meta"]["turn"] == 1)
     assert later["messages"][1]["content"] != first["messages"][1]["content"]
+
+
+def test_steps_without_a_delta_leave_the_key_out(tmp_path):
+    play(tmp_path / "g.jsonl", GreedyAgent())
+    lines = [json.loads(line) for line in (tmp_path / "g.jsonl").read_text().splitlines()]
+    steps = [d for d in lines if d["kind"] == "step"]
+    firsts = [d for d in steps if d["snapshot"] is not None]
+    assert firsts and len(firsts) < len(steps)
+    assert all("delta" not in d for d in firsts)
+    assert all(d["delta"] is not None for d in steps if d["snapshot"] is None)
+    # Napoleon before deltas had the same step record without `delta` (extra="forbid"):
+    # it reads every step line that has no delta.
+    fields = {k: (f.annotation, f) for k, f in StepRecord.model_fields.items() if k != "delta"}
+    old_step = create_model("OldStep", __config__=ConfigDict(extra="forbid"), **fields)
+    for d in firsts:
+        old_step.model_validate(d)
+
+
+def test_a_file_from_a_newer_schema_asks_for_an_upgrade(tmp_path, capsys):
+    path = tmp_path / "g.jsonl"
+    play(path, GreedyAgent(), turns=3)
+    header, *rest = path.read_text().splitlines()
+    assert json.loads(header)["schema_version"] == SCHEMA_VERSION == "0.8"
+
+    def write(head: dict, *extra: dict) -> None:
+        path.write_text("\n".join([json.dumps(head), *rest, *map(json.dumps, extra)]) + "\n")
+
+    # A newer header that also changed shape: the version is checked before the fields.
+    write(json.loads(header) | {"schema_version": "0.10", "new_field": 1})
+    with pytest.raises(ValueError, match=r"g\.jsonl:1: written with schema 0\.10 .*upgrade"):
+        load_run(path)
+    with pytest.raises(ValueError, match="upgrade napoleon"):
+        inspect_resume(path)
+    assert main(["metrics", str(path)]) == 2
+    assert "upgrade napoleon" in capsys.readouterr().err
+    # A newer napoleon resumed this file with --continue.
+    newer = ContinueRecord(agent="greedy").model_dump(mode="json") | {"schema_version": "1.0"}
+    write(json.loads(header), newer)
+    with pytest.raises(ValueError, match=rf"g\.jsonl:{len(rest) + 2}: .*schema 1\.0"):
+        load_run(path)
+    # Older files still load, with or without a schema version.
+    for version in ("0.7", "0.3"):
+        write(json.loads(header) | {"schema_version": version})
+        assert load_run(path).header.schema_version == version
+    write({k: v for k, v in json.loads(header).items() if k != "schema_version"})
+    assert load_run(path).header.schema_version == SCHEMA_VERSION

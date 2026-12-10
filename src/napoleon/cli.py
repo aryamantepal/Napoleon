@@ -747,6 +747,16 @@ def _lessons(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from napoleon.recording import NewerSchemaError
+
+    try:
+        return _main(argv)
+    except NewerSchemaError as exc:  # any command that reads a run file
+        print(f"napoleon: {exc}", file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "run":
         from napoleon.env import CivEnv

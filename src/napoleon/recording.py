@@ -7,6 +7,9 @@ turn (and of the run) in full, and on every other step as a delta against the pr
 step's snapshot (``napoleon.snapdelta``). ``Run.step_snapshots`` rebuilds all of them.
 Files written before deltas have a full snapshot on turn-first steps only; their other
 steps have no snapshot, only its hash.
+
+The header (and each ``continue`` line) records the ``SCHEMA_VERSION`` it was written with, and
+a reader refuses a file from a newer schema with a message to upgrade Napoleon.
 """
 
 from __future__ import annotations
@@ -82,6 +85,7 @@ class ContinueRecord(_Model):
     kind: Literal["continue"] = "continue"
     continued_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     commit: str | None = None
+    schema_version: str = SCHEMA_VERSION
     napoleon_version: str = __version__
     agent: str
     config: dict[str, Any] = Field(default_factory=dict)
@@ -290,7 +294,9 @@ class Recorder:
             self._fh.close()
 
     def _write(self, model: BaseModel) -> None:
-        self._fh.write(model.model_dump_json() + "\n")
+        # A step without a delta leaves the key out, as files before deltas did.
+        skip = {"delta"} if isinstance(model, StepRecord) and model.delta is None else None
+        self._fh.write(model.model_dump_json(exclude=skip) + "\n")
         self._fh.flush()
 
 
@@ -324,6 +330,31 @@ class Run(_Model):
         return snaps
 
 
+class NewerSchemaError(ValueError):
+    """A run file written with a newer schema than this Napoleon reads."""
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def _check_schema(data: dict[str, Any], where: str) -> None:
+    """Refuse a header or ``continue`` line written with a newer schema than this one's."""
+    theirs = data.get("schema_version")
+    if theirs is None:
+        return
+    try:
+        newer = _version(str(theirs)) > _version(SCHEMA_VERSION)
+    except ValueError:
+        newer = True
+    if newer:
+        by = data.get("napoleon_version", "?")
+        raise NewerSchemaError(
+            f"{where}: written with schema {theirs} (napoleon {by}), but this napoleon "
+            f"({__version__}) reads schema {SCHEMA_VERSION} and older; upgrade napoleon"
+        )
+
+
 def iter_records(path: str | Path) -> Iterator[Record]:
     kinds: dict[str, type[Record]] = {
         "header": RunHeader,
@@ -337,6 +368,8 @@ def iter_records(path: str | Path) -> Iterator[Record]:
             if not line.strip():
                 continue
             data = json.loads(line)
+            if data.get("kind") in ("header", "continue"):
+                _check_schema(data, f"{path}:{n}")
             try:
                 yield kinds[data["kind"]].model_validate(data)
             except KeyError as exc:
