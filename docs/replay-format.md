@@ -147,6 +147,6 @@ size as JSON. The replay JSON is not changed: clips read the frames and steps of
 - **Size.** The camera is fixed for the whole clip: the hex size is chosen so every tile any
   frame shows fits in 640 by 400 pixels, which a Standard-size map does at about 4 pixels per
   hex. Frames use one 256-colour palette, so the GIF stores only what changed between turns.
-  A 330-turn Standard-size synthetic map whose fog flips at random every turn (worse than
-  a real game) came to 14 MB; the 69-turn live run `runs/overnight/greedy-dist-24.jsonl`
-  is 0.8 MB.
+  A synthetic 330-turn 84x54 map with 35% of tiles' fog flipping at random each turn came
+  to 14.3 MB; the 69-turn live run `runs/overnight/greedy-dist-24.jsonl` is 0.8 MB. No
+  full-length live game has been clipped yet.

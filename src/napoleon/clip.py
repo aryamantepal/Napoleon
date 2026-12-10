@@ -6,7 +6,9 @@ two lines. A GIF needs only Pillow (the optional ``clip`` extra, imported here o
 an MP4 also needs ``ffmpeg`` on PATH.
 
 Frames are drawn in palette mode with one fixed palette, so the GIF writer stores only what
-changed between turns and a 330-turn Standard-size game stays far below 20 MB.
+changed between turns. Measured: a synthetic 330-turn 84x54 map with 35% of tiles' fog
+flipping at random each turn came to 14.3 MB, and the 69-turn live run
+``runs/overnight/greedy-dist-24.jsonl`` to 0.8 MB. No full-length live game has been clipped.
 """
 
 from __future__ import annotations
