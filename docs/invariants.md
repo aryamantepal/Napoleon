@@ -125,5 +125,7 @@ non-object action regression.
 
 ## Running
 
-`pytest -q` runs everything in about 45 s. `HYPOTHESIS_PROFILE=deep pytest -q tests/test_properties_*.py`
-runs 400 random examples per property (a few minutes).
+`pytest -q` runs everything in about 45 s. `HYPOTHESIS_PROFILE=deep pytest -q -m hypothesis`
+runs 400 random examples of every Hypothesis test in the suite (Hypothesis marks each `@given`
+test), as CI's deep job does. That job also runs `tests/test_properties_determinism.py` under
+the deep profile, which plays 6 seeds there instead of 3.
