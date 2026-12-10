@@ -1,0 +1,149 @@
+{
+  "format": "napoleon-sprt",
+  "version": 1,
+  "created_at": "2026-12-10T21:54:07.463718+00:00",
+  "commit": "f126214caed02425669dd7da0ca307088a6a3af3",
+  "dirty": false,
+  "new": {
+    "probe": "greedy",
+    "agent": "greedy",
+    "args": [],
+    "fingerprint": "95af84cc30799433",
+    "ref": null,
+    "commit": null
+  },
+  "base": {
+    "probe": "random",
+    "agent": "random",
+    "args": [],
+    "fingerprint": "e7c1ef9f8d3c7eb6",
+    "ref": null,
+    "commit": null
+  },
+  "model": {},
+  "games": {
+    "scenarios": [
+      "default",
+      "bad_opening"
+    ],
+    "seed": 0,
+    "turns": 90,
+    "max_steps": 4500,
+    "steps_per_turn": 50
+  },
+  "test": {
+    "kind": "gainer",
+    "elo0": 0.0,
+    "elo1": 200.0,
+    "alpha": 0.1,
+    "beta": 0.1,
+    "lower": -2.197224577336219,
+    "upper": 2.1972245773362196,
+    "max_games": 100
+  },
+  "results": [
+    {
+      "game": 1,
+      "scenario": "default",
+      "seed": 0,
+      "base_score": 55,
+      "new_score": 136,
+      "outcome": "win",
+      "llr": 0.418061,
+      "base_ended": "turn_limit",
+      "new_ended": "victory",
+      "base_turns": 90,
+      "new_turns": 82,
+      "base_forced": 3,
+      "new_forced": 0
+    },
+    {
+      "game": 2,
+      "scenario": "bad_opening",
+      "seed": 0,
+      "base_score": 79,
+      "new_score": 127,
+      "outcome": "win",
+      "llr": 0.836439,
+      "base_ended": "turn_limit",
+      "new_ended": "victory",
+      "base_turns": 90,
+      "new_turns": 77,
+      "base_forced": 28,
+      "new_forced": 0
+    },
+    {
+      "game": 3,
+      "scenario": "default",
+      "seed": 1,
+      "base_score": 62,
+      "new_score": 141,
+      "outcome": "win",
+      "llr": 1.254817,
+      "base_ended": "turn_limit",
+      "new_ended": "victory",
+      "base_turns": 90,
+      "new_turns": 72,
+      "base_forced": 22,
+      "new_forced": 0
+    },
+    {
+      "game": 4,
+      "scenario": "bad_opening",
+      "seed": 1,
+      "base_score": 52,
+      "new_score": 131,
+      "outcome": "win",
+      "llr": 1.673194,
+      "base_ended": "turn_limit",
+      "new_ended": "victory",
+      "base_turns": 90,
+      "new_turns": 84,
+      "base_forced": 2,
+      "new_forced": 0
+    },
+    {
+      "game": 5,
+      "scenario": "default",
+      "seed": 2,
+      "base_score": 59,
+      "new_score": 143,
+      "outcome": "win",
+      "llr": 2.091571,
+      "base_ended": "turn_limit",
+      "new_ended": "victory",
+      "base_turns": 90,
+      "new_turns": 77,
+      "base_forced": 3,
+      "new_forced": 0
+    },
+    {
+      "game": 6,
+      "scenario": "bad_opening",
+      "seed": 2,
+      "base_score": 69,
+      "new_score": 136,
+      "outcome": "win",
+      "llr": 2.509949,
+      "base_ended": "turn_limit",
+      "new_ended": "victory",
+      "base_turns": 90,
+      "new_turns": 77,
+      "base_forced": 1,
+      "new_forced": 0
+    }
+  ],
+  "summary": {
+    "games": 6,
+    "wins": 6,
+    "draws": 0,
+    "losses": 0,
+    "llr": 2.509949,
+    "decision": "H1",
+    "finished": true,
+    "elo": null,
+    "elo_low": null,
+    "elo_high": null,
+    "los": 0.992847
+  }
+}

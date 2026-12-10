@@ -24,8 +24,10 @@ compares the lock on the base branch with the pull request's and requires:
   waiver covers only an engine change; an agent change on an unchanged game needs its SPRT.
 
 A report counts only if its fingerprints are the ones in the locks (so it tested this code),
-it replays consistently (``sprt.replay_report``), and its test is no looser than ``MAX_WIDTH``
-Elo between the hypotheses and ``MAX_ERROR`` for alpha and beta. Removed probes need nothing.
+it replays consistently (``sprt.replay_report``), its test is no looser than ``MAX_WIDTH``
+Elo between the hypotheses and ``MAX_ERROR`` for alpha and beta, no game in it stopped at
+the step cap, and the runner ended no more than ``MAX_FORCED_SHARE`` of its turns (both
+sides, every game) because an agent used a turn's step budget. Removed probes need nothing.
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ REPORTS_DIR = Path("sprt/reports")
 WAIVERS_DIR = Path("sprt/waivers")
 MAX_WIDTH = 200.0  # Elo between H0 and H1
 MAX_ERROR = 0.1  # alpha and beta
+MAX_FORCED_SHARE = 0.1  # of a report's turns, ended by the runner when a step budget ran out
 # Files an engine change may touch under src/ and models/.
 ENGINE_PATHS = ("src/napoleon/fake/", "src/napoleon/hexgrid.py")
 
@@ -108,8 +111,53 @@ def _fp(lock: Lock, name: str) -> str | None:
     return None if entry is None else str(entry.get("fingerprint"))
 
 
+def step_cap_problems(report: SPRTReport) -> list[str]:
+    """Games a side stopped at the step cap. Such a game is scored before it ends, so it
+    measures how many turns an agent fits into its steps, not how well it plays."""
+    cap = report.games.get("max_steps")
+    out = []
+    for row in report.results:
+        for side, ended, turns in (
+            ("new", row.new_ended, row.new_turns),
+            ("base", row.base_ended, row.base_turns),
+        ):
+            if ended == "step_limit":
+                after = "" if turns is None else f" after {turns} turns"
+                out.append(
+                    f"game {row.game}: the {side} side stopped at the step cap ({cap} steps)"
+                    f"{after}, so the game was scored before it ended; rerun with a larger "
+                    "--max-steps"
+                )
+    return out
+
+
+def forced_turn_problems(report: SPRTReport) -> list[str]:
+    """The runner ended more than ``MAX_FORCED_SHARE`` of the report's turns (both sides, every
+    game) because the agent used a turn's step budget. Such games were mostly looping, so the
+    report measures the step budget, not the agents. Sides from older reports, which do not
+    count forced ends, are left out."""
+    forced = turns = 0
+    for row in report.results:
+        for f, t in ((row.new_forced, row.new_turns), (row.base_forced, row.base_turns)):
+            if f is not None and t is not None:
+                forced, turns = forced + f, turns + t
+    if not turns or forced / turns <= MAX_FORCED_SHARE:
+        return []
+    return [
+        f"the runner ended {forced} of the report's {turns} turns ({forced / turns:.0%}) "
+        f"because an agent used the turn's step budget, over the {MAX_FORCED_SHARE:.0%} "
+        "limit; the games were mostly looping, so the report measures the budget, not the agents"
+    ]
+
+
 def _usable(path: Path, report: SPRTReport) -> list[str]:
-    return [f"{path}: {p}" for p in replay_report(report) + policy_problems(report)]
+    problems = (
+        replay_report(report)
+        + policy_problems(report)
+        + step_cap_problems(report)
+        + forced_turn_problems(report)
+    )
+    return [f"{path}: {p}" for p in problems]
 
 
 def check(

@@ -217,8 +217,15 @@ class GameRow(_Model):
     new_score: int
     outcome: Outcome
     llr: float
+    # Why each side's game ended: turn_limit, victory or step_limit ("done" in older reports),
+    # the turns it completed, and how many of those the runner ended because the agent used
+    # the turn's step budget (each absent in older reports).
     base_ended: str | None = None
     new_ended: str | None = None
+    base_turns: int | None = None
+    new_turns: int | None = None
+    base_forced: int | None = None
+    new_forced: int | None = None
 
 
 class Summary(_Model):

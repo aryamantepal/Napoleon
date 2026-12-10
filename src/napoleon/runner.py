@@ -25,6 +25,8 @@ from napoleon.schema import EndTurn
 
 # After this many refusals of the same action in a row, the runner ends the turn for the agent.
 STUCK_LIMIT = 5
+# The agent event that marks a turn the runner ended because the agent used its step budget.
+FORCED_END_TURN = "forced_end_turn"
 
 # Agents that keep in-memory state across turns and therefore restart cold on --continue.
 STATEFUL_AGENTS = frozenset({"react", "reflexion", "voyager", "continual", "mastaba"})
@@ -51,12 +53,18 @@ def run_game(
     seed: int = 0,
     max_steps: int = 100_000,
     stuck_limit: int | None = None,
+    steps_per_turn: int | None = None,
     continue_run: bool = False,
 ) -> RunMetrics:
     """Run until the game ends or ``max_steps`` is hit. The run file is written either way.
 
     An agent that sends the same action ``stuck_limit`` times in a row within one turn gets
     an ``end_turn`` sent in its place, so one agent bug can't burn every step of a long run.
+
+    With ``steps_per_turn``, a turn has at most that many steps: if the agent has not ended the
+    turn by the last of them, the runner spends it on ending the turn without asking the agent,
+    past any blockers (``CivEnv.force_end_turn``), and records a ``forced_end_turn`` agent
+    event on that step. The game goes on, so a looping agent loses turns, not the game.
 
     When ``continue_run`` is true, appends to an existing unfinished run file at ``out`` from
     an already-running backend (``env.attach()``) instead of resetting the game or writing a
@@ -108,18 +116,30 @@ def run_game(
     records: list[StepRecord] = []
     overhead = None
     last, repeats = None, 0  # the action sent and how many times in a row this turn
+    turn_steps = 0  # steps taken in the current turn
     with recorder as rec:
         for _ in range(max_steps):
             if snap.done:
                 break
             start = time.perf_counter()
-            decision = agent.act(snap)
-            if stuck_limit and repeats >= stuck_limit and decision.action == last:
+            forced = steps_per_turn is not None and turn_steps >= steps_per_turn - 1
+            if forced:
+                event = {"type": FORCED_END_TURN, "steps": turn_steps + 1}
                 decision = Decision(
-                    EndTurn(), f"runner: same action sent {repeats} times this turn; ending turn"
+                    EndTurn(),
+                    f"runner: turn still open after {turn_steps} steps; ending it",
+                    events=(event,),
                 )
-                repeats = 0
-            nxt, result = env.step(decision.action)
+                nxt, result = env.force_end_turn()
+            else:
+                decision = agent.act(snap)
+                if stuck_limit and repeats >= stuck_limit and decision.action == last:
+                    decision = Decision(
+                        EndTurn(),
+                        f"runner: same action sent {repeats} times this turn; ending turn",
+                    )
+                    repeats = 0
+                nxt, result = env.step(decision.action)
             elapsed = (time.perf_counter() - start) * 1000
             records.append(
                 rec.record(
@@ -135,12 +155,14 @@ def run_game(
             # Counted whether or not the game accepted it: an order the game takes but that
             # changes nothing (a fortify that doesn't stick) loops just like a refused one.
             if result.turn_ended:
-                last, repeats = None, 0
-            elif decision.action == last:
-                repeats += 1
+                last, repeats, turn_steps = None, 0, 0
             else:
-                last, repeats = decision.action, 1
-            if observe is not None:
+                turn_steps += 1
+                if decision.action == last:
+                    repeats += 1
+                else:
+                    last, repeats = decision.action, 1
+            if observe is not None and not forced:  # the agent did not choose a forced end
                 observe(decision, result, nxt)
             snap = nxt
         else:
@@ -166,6 +188,7 @@ def run_episodes(
     scenario: str = "default",
     seeds: Sequence[int] = (0,),
     max_steps: int = 100_000,
+    steps_per_turn: int | None = None,
 ) -> list[RunMetrics]:
     """Play one game per seed in order with the same agent object, writing ``<stem>-ep<N>.jsonl``.
 
@@ -177,7 +200,14 @@ def run_episodes(
         path = Path(out_dir) / f"{stem}-ep{n}.jsonl"
         results.append(
             run_game(
-                env, agent, path, backend=backend, scenario=scenario, seed=seed, max_steps=max_steps
+                env,
+                agent,
+                path,
+                backend=backend,
+                scenario=scenario,
+                seed=seed,
+                max_steps=max_steps,
+                steps_per_turn=steps_per_turn,
             )
         )
     return results
