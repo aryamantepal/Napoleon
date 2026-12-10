@@ -1,0 +1,101 @@
+{
+  "format": "napoleon-sprt",
+  "version": 1,
+  "created_at": "2026-12-09T07:37:18.705185+00:00",
+  "commit": "ce56ce23d67bacc89a06a37f9150a6487d0145ee",
+  "dirty": false,
+  "new": {
+    "probe": "direct+turn_log+diary",
+    "agent": "direct",
+    "args": [
+      "--turn-log",
+      "--diary"
+    ],
+    "fingerprint": "67e1286fd7986a1e",
+    "ref": null,
+    "commit": null
+  },
+  "base": {
+    "probe": "direct+turn_log",
+    "agent": "direct",
+    "args": [
+      "--turn-log"
+    ],
+    "fingerprint": "124c58a5dcde7dd5",
+    "ref": null,
+    "commit": null
+  },
+  "model": {
+    "model": "qwen3:8b",
+    "base_url": "http://localhost:11434/v1",
+    "temperature": 0.2,
+    "no_think": true
+  },
+  "games": {
+    "scenarios": [
+      "default",
+      "bad_opening"
+    ],
+    "seed": 0,
+    "turns": 20,
+    "max_steps": 100
+  },
+  "test": {
+    "kind": "ablation",
+    "elo0": 0.0,
+    "elo1": 200.0,
+    "alpha": 0.1,
+    "beta": 0.1,
+    "lower": -2.197224577336219,
+    "upper": 2.1972245773362196,
+    "max_games": 100
+  },
+  "results": [
+    {
+      "game": 1,
+      "scenario": "default",
+      "seed": 0,
+      "base_score": 9,
+      "new_score": 7,
+      "outcome": "loss",
+      "llr": -0.733229,
+      "base_ended": "step_limit",
+      "new_ended": "step_limit"
+    },
+    {
+      "game": 2,
+      "scenario": "bad_opening",
+      "seed": 0,
+      "base_score": 7,
+      "new_score": 7,
+      "outcome": "draw",
+      "llr": -1.464891,
+      "base_ended": "step_limit",
+      "new_ended": "step_limit"
+    },
+    {
+      "game": 3,
+      "scenario": "default",
+      "seed": 1,
+      "base_score": 7,
+      "new_score": 7,
+      "outcome": "draw",
+      "llr": -2.197466,
+      "base_ended": "step_limit",
+      "new_ended": "step_limit"
+    }
+  ],
+  "summary": {
+    "games": 3,
+    "wins": 0,
+    "draws": 2,
+    "losses": 1,
+    "llr": -2.197466,
+    "decision": "H0",
+    "finished": true,
+    "elo": -120.41,
+    "elo_low": -458.61,
+    "elo_high": 70.48,
+    "los": 0.158655
+  }
+}
