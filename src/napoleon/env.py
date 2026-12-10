@@ -79,6 +79,17 @@ class CivEnv:
         result = self.backend.apply(parsed)
         return self.backend.snapshot(), result
 
+    def force_end_turn(self) -> tuple[Snapshot, StepResult]:
+        """End the turn without the blocker check, for a harness that has run out of steps for
+        it. What the blockers asked for (a tech, a city's production, unit orders) stays undone."""
+        self._check_ready()
+        self.steps += 1
+        snap = self.backend.snapshot()
+        if snap.done:
+            return snap, StepResult(ok=False, error="game is over", done=True)
+        result = self.backend.apply(EndTurn())
+        return self.backend.snapshot(), result
+
     def _check_ready(self) -> None:
         if not self._ready:
             raise EnvNotReset("call reset() first")

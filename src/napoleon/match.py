@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from napoleon.probes import Probe, fingerprint
+from napoleon.runner import FORCED_END_TURN
 from napoleon.sprt import (
     SPRT,
     GameRow,
@@ -49,8 +50,9 @@ CLIENT_OPTIONS = (
     ("price_out", "--price-out"),
 )
 CLIENT_SWITCHES = (("no_think", "--no-think"), ("json_mode", "--json-mode"))
-# The default step budget per turn. An LLM agent can spend dozens of steps on one turn, and a
-# game cut off by the step cap is scored before it ends, so the budget must not end the game.
+# The default step budget per turn. An LLM agent can spend dozens of steps on one turn, or loop
+# on one refused action. A game cut off by the step cap is scored before it ends, so the budget
+# is per turn: a turn still open after it is ended by the runner, and the game goes on.
 STEPS_PER_TURN = 50
 
 
@@ -75,11 +77,13 @@ def client_flags(args: argparse.Namespace) -> list[str]:
 
 class Finish(NamedTuple):
     """How one side's game ended: its final score, why it ended (``turn_limit``, ``victory``,
-    ``step_limit``, or ``cut off`` for a run file with no footer) and the turns it completed."""
+    ``step_limit``, or ``cut off`` for a run file with no footer), the turns it completed and
+    how many of them the runner ended because the agent used the turn's step budget."""
 
     score: int
     ended: str
     turns: int | None
+    forced: int | None = None
 
 
 def _finished(path: Path) -> Finish | None:
@@ -97,22 +101,30 @@ def _finished(path: Path) -> Finish | None:
     ended = run.footer.reason
     if ended == "done":  # the game said it was over: past its last turn, or won before it
         ended = "turn_limit" if final.turn > final.max_turns else "victory"
-    return Finish(compute_metrics(run).final_score, ended, final.turn - 1)
+    forced = sum(any(e.get("type") == FORCED_END_TURN for e in s.agent_events) for s in run.steps)
+    return Finish(compute_metrics(run).final_score, ended, final.turn - 1, forced)
 
 
 @dataclass(frozen=True)
 class GameSettings:
     turns: int
     max_steps: int
+    steps_per_turn: int = STEPS_PER_TURN
 
 
 def game_settings(
-    new: Probe, base: Probe, turns: int | None = None, max_steps: int | None = None
+    new: Probe,
+    base: Probe,
+    turns: int | None = None,
+    max_steps: int | None = None,
+    steps_per_turn: int | None = None,
 ) -> GameSettings:
     """A match's game length: by default the longer of the two probes' own lengths (a change
-    that shows only late needs the length its probe was given), and room for every turn."""
+    that shows only late needs the length its probe was given), and a step cap that every turn
+    fits in, since the runner ends a turn once it has used its ``steps_per_turn``."""
     turns = turns if turns is not None else max(new.game_turns, base.game_turns)
-    return GameSettings(turns, max_steps if max_steps is not None else STEPS_PER_TURN * turns)
+    per_turn = steps_per_turn if steps_per_turn is not None else STEPS_PER_TURN
+    return GameSettings(turns, max_steps if max_steps is not None else per_turn * turns, per_turn)
 
 
 class LocalSide:
@@ -143,7 +155,14 @@ class LocalSide:
         agent = build_agent(args)
         env = CivEnv(FakeCivGame(max_turns=game.turns))
         metrics = run_game(
-            env, agent, out, backend="fake", scenario=scenario, seed=seed, max_steps=game.max_steps
+            env,
+            agent,
+            out,
+            backend="fake",
+            scenario=scenario,
+            seed=seed,
+            max_steps=game.max_steps,
+            steps_per_turn=game.steps_per_turn,
         )
         return _finished(out) or Finish(metrics.final_score, "cut off", None)
 
@@ -160,6 +179,9 @@ class RefSide:
         self._tmp = Path(tempfile.mkdtemp(prefix="napoleon-base-"))
         self.tree = self._tmp / "src-tree"
         _git(repo, "worktree", "add", "--detach", str(self.tree), self.commit)
+        # Code from before the per-turn budget has no flag for it, and plays without one.
+        cli = self.tree / "src" / "napoleon" / "cli.py"
+        self.per_turn = cli.exists() and '"--steps-per-turn"' in cli.read_text(encoding="utf-8")
 
     def close(self) -> None:
         subprocess.run(
@@ -200,6 +222,7 @@ class RefSide:
             "--agent", self.probe.agent, *self.probe.args, *self.client_args,
             "--scenario", scenario, "--seed", str(seed),
             "--turns", str(game.turns), "--max-steps", str(game.max_steps),
+            *(["--steps-per-turn", str(game.steps_per_turn)] if self.per_turn else []),
             "--out", str(out),
             "--memory", str(out.with_suffix(".memory.jsonl")),
             "--skills", str(out.with_suffix(".skills.json")),
@@ -263,6 +286,7 @@ def _claim_runs_dir(
         "seed": seed,
         "turns": game.turns,
         "max_steps": game.max_steps,
+        "steps_per_turn": game.steps_per_turn,
     }
     path = runs_dir / "match.json"
     if resume and path.exists():
@@ -323,6 +347,7 @@ def run_match(
                 "seed": seed,
                 "turns": game.turns,
                 "max_steps": game.max_steps,
+                "steps_per_turn": game.steps_per_turn,
             },
             test=SPRTSettings(
                 kind=kind,
@@ -381,6 +406,8 @@ def run_match(
                 new_ended=n_end.ended,
                 base_turns=b_end.turns,
                 new_turns=n_end.turns,
+                base_forced=b_end.forced,
+                new_forced=n_end.forced,
             )
             rows.append(row)
             if on_game:

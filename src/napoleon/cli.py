@@ -134,6 +134,13 @@ def _add_llm_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _at_least_one(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {n}")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="napoleon", description=__doc__)
     parser.add_argument("--version", action="version", version=f"napoleon {__version__}")
@@ -216,6 +223,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=100_000,
         help="stop after this many steps even if the game is not over (default: no limit)",
+    )
+    run.add_argument(
+        "--steps-per-turn",
+        type=_at_least_one,
+        default=None,
+        metavar="N",
+        help="end a turn the agent has not ended within N steps, and go on (default: no limit)",
     )
     run.add_argument(
         "--out", type=Path, default=None, help="run file (default runs/<agent>-<seed>.jsonl)"
@@ -571,10 +585,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="turn limit (default: the longer Probe.turns of the two probes)",
     )
     sprt.add_argument(
+        "--steps-per-turn",
+        type=_at_least_one,
+        default=STEPS_PER_TURN,
+        metavar="N",
+        help="the runner ends a turn still open after N steps, and the game goes on "
+        f"(default {STEPS_PER_TURN})",
+    )
+    sprt.add_argument(
         "--max-steps",
         type=int,
         default=None,
-        help=f"per game (default {STEPS_PER_TURN} x turns, so games end on the turn limit)",
+        help="per game (default steps-per-turn x turns, so games end on the turn limit)",
     )
     sprt.add_argument("--workers", type=int, default=1, help="games in parallel threads")
     sprt.add_argument("--runs", type=Path, default=None, help="run files (default runs/sprt/...)")
@@ -830,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
                     scenario=args.scenario,
                     seeds=seeds,
                     max_steps=args.max_steps,
+                    steps_per_turn=args.steps_per_turn,
                 )
                 rows = [
                     _summary(m)
@@ -852,6 +875,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_steps=args.max_steps,
                 # Live games run unattended for hours: don't let one refused action loop forever.
                 stuck_limit=STUCK_LIMIT if args.backend == "civ6" else None,
+                steps_per_turn=args.steps_per_turn,
                 continue_run=args.continue_run is not None,
             )
         except (LLMError, ValueError, OSError) as exc:
@@ -1030,7 +1054,8 @@ def _sprt(args: argparse.Namespace) -> int:
             f"game {row.game}: {row.scenario} seed {row.seed}  new {row.new_score} "
             f"base {row.base_score}  {row.outcome}  LLR {row.llr:+.3f} "
             f"[{test.lower:.3f}, {test.upper:.3f}]  ended: new {row.new_ended} "
-            f"T{row.new_turns}, base {row.base_ended} T{row.base_turns}",
+            f"T{row.new_turns} ({row.new_forced} forced), base {row.base_ended} "
+            f"T{row.base_turns} ({row.base_forced} forced)",
             file=sys.stderr,
             flush=True,
         )
@@ -1043,7 +1068,9 @@ def _sprt(args: argparse.Namespace) -> int:
             kind=args.kind,
             scenarios=args.scenarios,
             seed=args.seed,
-            game=game_settings(new_probe, base_probe, args.turns, args.max_steps),
+            game=game_settings(
+                new_probe, base_probe, args.turns, args.max_steps, args.steps_per_turn
+            ),
             max_games=args.max_games,
             runs_dir=runs,
             report_path=report_path,
