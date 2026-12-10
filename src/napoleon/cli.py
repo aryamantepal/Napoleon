@@ -16,6 +16,7 @@ from napoleon.agents.factory import make_agent
 from napoleon.backend import GameBackend
 from napoleon.fake import OPT_IN_SCENARIOS, SCENARIOS, SETUPS
 from napoleon.llm import API_KEY_ENV, DEFAULT_BASE_URL, DEFAULT_MODEL, LLMClient, LLMError
+from napoleon.match import STEPS_PER_TURN
 from napoleon.stance import STANCE_NAMES
 
 if TYPE_CHECKING:
@@ -563,8 +564,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--scenarios", nargs="+", choices=SCENARIOS, default=["default", "bad_opening"]
     )
     sprt.add_argument("--seed", type=int, default=0, help="first seed; seeds count up")
-    sprt.add_argument("--turns", type=int, default=20)
-    sprt.add_argument("--max-steps", type=int, default=100, help="per game")
+    sprt.add_argument(
+        "--turns",
+        type=int,
+        default=None,
+        help="turn limit (default: the longer Probe.turns of the two probes)",
+    )
+    sprt.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help=f"per game (default {STEPS_PER_TURN} x turns, so games end on the turn limit)",
+    )
     sprt.add_argument("--workers", type=int, default=1, help="games in parallel threads")
     sprt.add_argument("--runs", type=Path, default=None, help="run files (default runs/sprt/...)")
     sprt.add_argument("--out", type=Path, default=None, help="report (default sprt/reports/...)")
@@ -971,11 +982,11 @@ def _fingerprint(args: argparse.Namespace) -> int:
 
 def _sprt(args: argparse.Namespace) -> int:
     from napoleon.match import (
-        GameSettings,
         LocalSide,
         RefSide,
         client_flags,
         default_report_path,
+        game_settings,
         run_match,
     )
     from napoleon.probes import get_probe
@@ -1018,7 +1029,8 @@ def _sprt(args: argparse.Namespace) -> int:
         print(
             f"game {row.game}: {row.scenario} seed {row.seed}  new {row.new_score} "
             f"base {row.base_score}  {row.outcome}  LLR {row.llr:+.3f} "
-            f"[{test.lower:.3f}, {test.upper:.3f}]",
+            f"[{test.lower:.3f}, {test.upper:.3f}]  ended: new {row.new_ended} "
+            f"T{row.new_turns}, base {row.base_ended} T{row.base_turns}",
             file=sys.stderr,
             flush=True,
         )
@@ -1031,7 +1043,7 @@ def _sprt(args: argparse.Namespace) -> int:
             kind=args.kind,
             scenarios=args.scenarios,
             seed=args.seed,
-            game=GameSettings(turns=args.turns, max_steps=args.max_steps),
+            game=game_settings(new_probe, base_probe, args.turns, args.max_steps),
             max_games=args.max_games,
             runs_dir=runs,
             report_path=report_path,

@@ -24,6 +24,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from napoleon.probes import Probe, fingerprint
 from napoleon.sprt import (
@@ -48,6 +49,9 @@ CLIENT_OPTIONS = (
     ("price_out", "--price-out"),
 )
 CLIENT_SWITCHES = (("no_think", "--no-think"), ("json_mode", "--json-mode"))
+# The default step budget per turn. An LLM agent can spend dozens of steps on one turn, and a
+# game cut off by the step cap is scored before it ends, so the budget must not end the game.
+STEPS_PER_TURN = 50
 
 
 def schedule(scenarios: Sequence[str], seed: int, games: int) -> list[tuple[str, int]]:
@@ -69,8 +73,17 @@ def client_flags(args: argparse.Namespace) -> list[str]:
     return flags
 
 
-def _finished_score(path: Path) -> tuple[int, str | None] | None:
-    """``(final score, end reason)`` of a finished run file, or ``None``."""
+class Finish(NamedTuple):
+    """How one side's game ended: its final score, why it ended (``turn_limit``, ``victory``,
+    ``step_limit``, or ``cut off`` for a run file with no footer) and the turns it completed."""
+
+    score: int
+    ended: str
+    turns: int | None
+
+
+def _finished(path: Path) -> Finish | None:
+    """How the game in a finished run file ended, or ``None`` if it is not finished."""
     from napoleon.metrics import compute_metrics
     from napoleon.recording import load_run
 
@@ -80,13 +93,26 @@ def _finished_score(path: Path) -> tuple[int, str | None] | None:
         return None
     if run.footer is None:
         return None
-    return compute_metrics(run).final_score, run.footer.reason
+    final = run.footer.final_snapshot
+    ended = run.footer.reason
+    if ended == "done":  # the game said it was over: past its last turn, or won before it
+        ended = "turn_limit" if final.turn > final.max_turns else "victory"
+    return Finish(compute_metrics(run).final_score, ended, final.turn - 1)
 
 
 @dataclass(frozen=True)
 class GameSettings:
     turns: int
     max_steps: int
+
+
+def game_settings(
+    new: Probe, base: Probe, turns: int | None = None, max_steps: int | None = None
+) -> GameSettings:
+    """A match's game length: by default the longer of the two probes' own lengths (a change
+    that shows only late needs the length its probe was given), and room for every turn."""
+    turns = turns if turns is not None else max(new.game_turns, base.game_turns)
+    return GameSettings(turns, max_steps if max_steps is not None else STEPS_PER_TURN * turns)
 
 
 class LocalSide:
@@ -101,7 +127,7 @@ class LocalSide:
     def fingerprint(self) -> str:
         return fingerprint(self.probe)
 
-    def play(self, scenario: str, seed: int, out: Path, game: GameSettings) -> tuple[int, str]:
+    def play(self, scenario: str, seed: int, out: Path, game: GameSettings) -> Finish:
         from napoleon.cli import build_agent, build_parser
         from napoleon.env import CivEnv
         from napoleon.fake import FakeCivGame
@@ -119,8 +145,7 @@ class LocalSide:
         metrics = run_game(
             env, agent, out, backend="fake", scenario=scenario, seed=seed, max_steps=game.max_steps
         )
-        found = _finished_score(out)
-        return metrics.final_score, (found[1] or "cut off") if found else "cut off"
+        return _finished(out) or Finish(metrics.final_score, "cut off", None)
 
 
 class RefSide:
@@ -166,7 +191,7 @@ class RefSide:
             return None
         return proc.stdout.strip().splitlines()[-1]
 
-    def play(self, scenario: str, seed: int, out: Path, game: GameSettings) -> tuple[int, str]:
+    def play(self, scenario: str, seed: int, out: Path, game: GameSettings) -> Finish:
         out = out.resolve()
         for suffix in (".memory.jsonl", ".skills.json"):
             out.with_suffix(suffix).unlink(missing_ok=True)
@@ -182,11 +207,11 @@ class RefSide:
         proc = subprocess.run(
             cmd, cwd=self.tree, env=self._env(), capture_output=True, text=True, check=False
         )
-        found = _finished_score(out)
+        found = _finished(out)
         if found is None:
             tail = (proc.stderr or proc.stdout).strip()[-500:]
             raise RuntimeError(f"base game {scenario} seed {seed} at {self.ref} failed: {tail}")
-        return found[0], found[1] or "cut off"
+        return found
 
 
 Side = LocalSide | RefSide
@@ -313,16 +338,16 @@ def run_match(
             summary=summarize(test, finished),
         )
 
-    def one(side: Side, label: str, scenario: str, seed_: int) -> tuple[int, str]:
+    def one(side: Side, label: str, scenario: str, seed_: int) -> Finish:
         out = runs_dir / label / f"{scenario}-seed{seed_}.jsonl"
-        if resume and (found := _finished_score(out)) is not None:
-            return found[0], found[1] or "cut off"
+        if resume and (found := _finished(out)) is not None:
+            return found
         out.parent.mkdir(parents=True, exist_ok=True)
         return side.play(scenario, seed_, out, game)
 
     stop = threading.Event()
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        pending: dict[int, tuple[Future[tuple[int, str]], Future[tuple[int, str]]]] = {}
+        pending: dict[int, tuple[Future[Finish], Future[Finish]]] = {}
         nxt = 0  # next game to submit
         for i, (scenario, seed_) in enumerate(plan):
             # Keep about `workers` games in flight; both sides of a game count as one each.
@@ -335,7 +360,7 @@ def run_match(
                 nxt += 1
             fb, fn = pending.pop(i)
             try:
-                (base_score, base_end), (new_score, new_end) = fb.result(), fn.result()
+                b_end, n_end = fb.result(), fn.result()
             except BaseException:
                 stop.set()
                 for b, n in pending.values():
@@ -343,17 +368,19 @@ def run_match(
                     n.cancel()
                 _write(report(False), report_path)
                 raise
-            test.add(outcome(new_score, base_score))
+            test.add(outcome(n_end.score, b_end.score))
             row = GameRow(
                 game=i + 1,
                 scenario=scenario,
                 seed=seed_,
-                base_score=base_score,
-                new_score=new_score,
-                outcome=outcome(new_score, base_score),
+                base_score=b_end.score,
+                new_score=n_end.score,
+                outcome=outcome(n_end.score, b_end.score),
                 llr=round(test.llr, 6),
-                base_ended=base_end,
-                new_ended=new_end,
+                base_ended=b_end.ended,
+                new_ended=n_end.ended,
+                base_turns=b_end.turns,
+                new_turns=n_end.turns,
             )
             rows.append(row)
             if on_game:

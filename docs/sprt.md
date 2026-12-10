@@ -37,11 +37,11 @@ so its fingerprint does not move.
 ```
 # A new opt-in behaviour, against the same agent without it (both at this code)
 napoleon sprt --new direct+turn_log+diary --base direct+turn_log --kind ablation \
-    --model qwen3:8b --no-think --turns 20 --max-steps 100
+    --model qwen3:8b --no-think
 
 # A new agent, against an agent the base branch has
 napoleon sprt --new turnplan --base direct --kind ablation \
-    --model qwen3:8b --no-think --turns 20 --max-steps 300
+    --model qwen3:8b --no-think
 
 # A change to existing behaviour, against the code it replaces
 napoleon sprt --new greedy --base greedy --base-ref origin/main --kind non-regression
@@ -55,6 +55,14 @@ most of the map's luck. Games run in parallel with `--workers`, but they are cou
 order, so a rerun sees the same sequence. Run files go to `runs/sprt/<report name>/`. The report
 goes to `sprt/reports/` and is rewritten after every game. `--resume` reuses finished games
 after an interruption. It refuses if the code or settings changed since they were played.
+
+A game lasts as long as the longer of the two probes' games (`Probe.turns`: 60 turns, 90 for
+greedy), so a change that only shows late is played out. The step budget is 50 steps per turn,
+so the game, not the budget, ends it. Each report row records why each side's game ended
+(`turn_limit`, `victory` or `step_limit`) and the turns it completed. A game cut off at the
+step cap is scored before it ends: both sides usually sit at the starting score, so it is a
+draw that measures how many turns an agent fits into its steps, not how well it plays. The
+gate does not accept a report with one. `--turns` and `--max-steps` override the defaults.
 
 `--base-ref` checks the ref out into a temporary worktree and plays the base side there, one
 subprocess per game. Model settings (`--model`, `--base-url`, `--temperature`, `--no-think`)
@@ -81,7 +89,7 @@ maximum-likelihood step has a closed form up to one multiplier, found by bisecti
 | `non-regression` | elo0 = -200, elo1 = 0 | H1 |
 | `ablation` | elo0 = 0, elo1 = 200 | H0 or H1 (any decision) |
 
-The bounds are wide and alpha = beta = 0.1 by default because an LLM game takes minutes. A
+The bounds are wide and alpha = beta = 0.1 by default because an LLM game takes hours. A
 simulation in `tests/test_sprt.py` finds about 8% false decisions at these settings, after about 10
 games when the truth is at either hypothesis and about 14 between them. Draws decide quickly.
 Two players that always tie accept H0 of a gainer test, and H1 of a non-regression test, after
@@ -129,7 +137,8 @@ request's:
 A report only counts if its fingerprints match the locks, so it tested this code. It must also
 replay: outcomes must follow from the scores, each LLR must follow from the counts, the decision
 must fall at the first crossing with no games after it, and the summary must match. Finally, its
-test can be no looser than 200 Elo between hypotheses or 0.1 for alpha or beta. Commit the
+test can be no looser than 200 Elo between hypotheses or 0.1 for alpha or beta, and no game in
+it may end at the step cap (`step_limit`) on either side. Commit the
 report under `sprt/reports/`. The run files stay in `runs/`, which is not committed.
 
 The base branch's lock is read from git, so a stacked pull request is compared with the branch
@@ -145,7 +154,9 @@ trivially.
 - `model`: the LLM settings, if any.
 - `games`: scenarios, first seed, turns, max steps.
 - `test`: kind, elo0, elo1, alpha, beta, the LLR bounds, max games.
-- `results`: one row per counted game with both scores, the outcome, and the LLR after it.
+- `results`: one row per counted game with both scores, the outcome, the LLR after it, and for
+  each side why its game ended (`*_ended`) and the turns it completed (`*_turns`). Older
+  reports have `done` for both a turn limit and a victory, and no turns.
 - `summary`: wins, draws, losses, LLR, decision (`H0`, `H1` or `null`), and whether the test
   finished. It also gives an Elo estimate with a 95% interval from the mean score, and the
   likelihood of superiority (LOS).

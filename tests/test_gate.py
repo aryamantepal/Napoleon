@@ -160,6 +160,18 @@ def test_a_test_looser_than_the_policy_does_not_count():
     assert not check(lock(), head, [(P, r)]).ok
 
 
+def test_a_report_with_a_step_capped_game_does_not_count():
+    head = lock(direct={"agent": "direct", "args": [], "fingerprint": "d1"})
+    r = report("direct", "d1", "direct", "d0")
+    assert check(lock(), head, [(P, r)]).ok  # rows without an end reason (older reports) count
+    rows = [r.results[0].model_copy(update={"base_ended": "step_limit", "base_turns": 3})]
+    capped = r.model_copy(update={"results": rows + r.results[1:], "games": {"max_steps": 100}})
+    v = check(lock(), head, [(P, capped)])
+    assert not v.ok
+    cap = "game 1: the base side stopped at the step cap (100 steps) after 3 turns"
+    assert any(cap in line for line in v.lines)
+
+
 def test_a_forged_report_does_not_count():
     head = lock(direct={"agent": "direct", "args": [], "fingerprint": "d1"})
     r = report("direct", "d1", "direct", "d0", games=("win", "loss"))

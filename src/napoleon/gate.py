@@ -24,8 +24,9 @@ compares the lock on the base branch with the pull request's and requires:
   waiver covers only an engine change; an agent change on an unchanged game needs its SPRT.
 
 A report counts only if its fingerprints are the ones in the locks (so it tested this code),
-it replays consistently (``sprt.replay_report``), and its test is no looser than ``MAX_WIDTH``
-Elo between the hypotheses and ``MAX_ERROR`` for alpha and beta. Removed probes need nothing.
+it replays consistently (``sprt.replay_report``), its test is no looser than ``MAX_WIDTH``
+Elo between the hypotheses and ``MAX_ERROR`` for alpha and beta, and no game in it stopped at
+the step cap. Removed probes need nothing.
 """
 
 from __future__ import annotations
@@ -108,8 +109,29 @@ def _fp(lock: Lock, name: str) -> str | None:
     return None if entry is None else str(entry.get("fingerprint"))
 
 
+def step_cap_problems(report: SPRTReport) -> list[str]:
+    """Games a side stopped at the step cap. Such a game is scored before it ends, so it
+    measures how many turns an agent fits into its steps, not how well it plays."""
+    cap = report.games.get("max_steps")
+    out = []
+    for row in report.results:
+        for side, ended, turns in (
+            ("new", row.new_ended, row.new_turns),
+            ("base", row.base_ended, row.base_turns),
+        ):
+            if ended == "step_limit":
+                after = "" if turns is None else f" after {turns} turns"
+                out.append(
+                    f"game {row.game}: the {side} side stopped at the step cap ({cap} steps)"
+                    f"{after}, so the game was scored before it ended; rerun with a larger "
+                    "--max-steps"
+                )
+    return out
+
+
 def _usable(path: Path, report: SPRTReport) -> list[str]:
-    return [f"{path}: {p}" for p in replay_report(report) + policy_problems(report)]
+    problems = replay_report(report) + policy_problems(report) + step_cap_problems(report)
+    return [f"{path}: {p}" for p in problems]
 
 
 def check(

@@ -11,11 +11,13 @@ from stubs import PickLegal, chat_server
 
 from napoleon.cli import build_parser, main
 from napoleon.match import (
+    STEPS_PER_TURN,
     GameSettings,
     LocalSide,
     RefSide,
     client_flags,
     default_report_path,
+    game_settings,
     run_match,
     schedule,
 )
@@ -63,7 +65,7 @@ def _match(new, base, tmp_path, test=None, **kw):
         kind=kw.pop("kind", "gainer"),
         scenarios=("default", "bad_opening"),
         seed=0,
-        game=GAME,
+        game=kw.pop("game", GAME),
         max_games=kw.pop("max_games", 40),
         runs_dir=tmp_path / "runs",
         report_path=tmp_path / "report.json",
@@ -79,6 +81,32 @@ def test_greedy_beats_random_and_the_report_replays(tmp_path):
     on_disk = json.loads((tmp_path / "report.json").read_text())
     assert on_disk["summary"]["decision"] == "H1"
     assert r.new.fingerprint and r.base.fingerprint
+
+
+def test_each_game_records_how_it_ended_and_the_turns_it_played(tmp_path, monkeypatch):
+    monkeypatch.setattr(LocalSide, "fingerprint", lambda self: "fp")  # not under test here
+    sides = (LocalSide(get_probe("greedy"), []), LocalSide(get_probe("random"), []))
+    r = _match(*sides, tmp_path, max_games=2)
+    assert all(
+        (row.new_ended, row.base_ended, row.new_turns, row.base_turns)
+        == ("turn_limit", "turn_limit", GAME.turns, GAME.turns)
+        for row in r.results
+    )
+    capped = _match(*sides, tmp_path / "capped", max_games=2, game=GameSettings(10, 5))
+    assert all(
+        row.new_ended == "step_limit" and row.new_turns is not None and row.new_turns < 10
+        for row in capped.results
+    )
+
+
+def test_games_default_to_the_longer_probe_with_room_for_every_turn():
+    greedy, random = get_probe("greedy"), get_probe("random")
+    assert greedy.game_turns > random.game_turns
+    assert game_settings(random, greedy) == GameSettings(
+        greedy.game_turns, STEPS_PER_TURN * greedy.game_turns
+    )
+    assert game_settings(greedy, random, 12) == GameSettings(12, STEPS_PER_TURN * 12)
+    assert game_settings(greedy, random, 12, 7) == GameSettings(12, 7)
 
 
 def test_resume_reuses_finished_games(tmp_path, monkeypatch):
@@ -153,6 +181,22 @@ def test_sprt_command_writes_a_report(tmp_path, capsys):
     )  # fmt: skip
     assert code == 0 and json.loads(out.read_text())["summary"]["finished"]
     assert json.loads(capsys.readouterr().out)["report"] == str(out)
+
+
+def test_sprt_command_plays_the_probe_length_by_default(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(LocalSide, "fingerprint", lambda self: "fp")  # not under test here
+    out = tmp_path / "r.json"
+    code = main(
+        ["sprt", "--new", "greedy", "--base", "random", "--kind", "gainer", "--max-games", "1",
+         "--runs", str(tmp_path / "runs"), "--out", str(out)]
+    )  # fmt: skip
+    report = json.loads(out.read_text())
+    turns = get_probe("greedy").game_turns
+    assert code == 0 and report["games"]["turns"] == turns
+    assert report["games"]["max_steps"] == STEPS_PER_TURN * turns
+    row = report["results"][0]
+    assert (row["base_ended"], row["base_turns"]) == ("turn_limit", turns)  # random
+    assert row["new_ended"] == "victory" and row["new_turns"] < turns  # greedy finished the tree
 
 
 def test_sprt_command_refuses_unknown_probes_and_bad_bounds(capsys):
