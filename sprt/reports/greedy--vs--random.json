@@ -1,8 +1,8 @@
 {
   "format": "napoleon-sprt",
   "version": 1,
-  "created_at": "2026-12-10T05:54:25.641206+00:00",
-  "commit": "d01b0fa192892182546ee7c2668e39147afa518f",
+  "created_at": "2026-12-10T21:54:07.463718+00:00",
+  "commit": "f126214caed02425669dd7da0ca307088a6a3af3",
   "dirty": false,
   "new": {
     "probe": "greedy",
@@ -28,7 +28,8 @@
     ],
     "seed": 0,
     "turns": 90,
-    "max_steps": 4500
+    "max_steps": 4500,
+    "steps_per_turn": 50
   },
   "test": {
     "kind": "gainer",
@@ -52,7 +53,9 @@
       "base_ended": "turn_limit",
       "new_ended": "victory",
       "base_turns": 90,
-      "new_turns": 82
+      "new_turns": 82,
+      "base_forced": 3,
+      "new_forced": 0
     },
     {
       "game": 2,
@@ -65,46 +68,54 @@
       "base_ended": "turn_limit",
       "new_ended": "victory",
       "base_turns": 90,
-      "new_turns": 77
+      "new_turns": 77,
+      "base_forced": 28,
+      "new_forced": 0
     },
     {
       "game": 3,
       "scenario": "default",
       "seed": 1,
-      "base_score": 56,
+      "base_score": 62,
       "new_score": 141,
       "outcome": "win",
       "llr": 1.254817,
       "base_ended": "turn_limit",
       "new_ended": "victory",
       "base_turns": 90,
-      "new_turns": 72
+      "new_turns": 72,
+      "base_forced": 22,
+      "new_forced": 0
     },
     {
       "game": 4,
       "scenario": "bad_opening",
       "seed": 1,
-      "base_score": 51,
+      "base_score": 52,
       "new_score": 131,
       "outcome": "win",
       "llr": 1.673194,
       "base_ended": "turn_limit",
       "new_ended": "victory",
       "base_turns": 90,
-      "new_turns": 84
+      "new_turns": 84,
+      "base_forced": 2,
+      "new_forced": 0
     },
     {
       "game": 5,
       "scenario": "default",
       "seed": 2,
-      "base_score": 58,
+      "base_score": 59,
       "new_score": 143,
       "outcome": "win",
       "llr": 2.091571,
       "base_ended": "turn_limit",
       "new_ended": "victory",
       "base_turns": 90,
-      "new_turns": 77
+      "new_turns": 77,
+      "base_forced": 3,
+      "new_forced": 0
     },
     {
       "game": 6,
@@ -117,7 +128,9 @@
       "base_ended": "turn_limit",
       "new_ended": "victory",
       "base_turns": 90,
-      "new_turns": 77
+      "new_turns": 77,
+      "base_forced": 1,
+      "new_forced": 0
     }
   ],
   "summary": {
