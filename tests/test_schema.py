@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from napoleon.schema import (
-    SCHEMA_VERSION,
+    SNAPSHOT_SCHEMA_VERSION,
     City,
     Coord,
     EndTurn,
@@ -49,7 +49,7 @@ def test_snapshot_round_trips_through_json():
     snap = make_snapshot()
     again = Snapshot.model_validate_json(snap.model_dump_json())
     assert again == snap
-    assert again.schema_version == SCHEMA_VERSION
+    assert again.schema_version == SNAPSHOT_SCHEMA_VERSION
 
 
 def test_legal_actions_keep_their_types():

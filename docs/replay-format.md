@@ -4,6 +4,40 @@
 `RUN.replay.html`. The JSON is what a viewer reads; the HTML page is the reference for
 the Civ panel in Porygon's viewer.
 
+## Run files (the source of a replay)
+
+A run file (`runs/*.jsonl`) is one `header` line, one `step` line per game step, `continue` and
+`gap` lines when a run was resumed, and a `footer`. A step stores the snapshot its agent saw so
+that any step can be rebuilt:
+
+- The first step of each turn has `snapshot`, the whole snapshot.
+- Every other step has `delta`, the changes since the previous step's snapshot, in the JSON form
+  of a snapshot (`napoleon.snapdelta`). A field that did not change is left out. A changed list
+  (`tiles`, `units`, `cities`, `contacts`, `blockers`, `legal_actions`) is a list of ops that
+  rebuild it from the old list: `[start, count]` copies `old[start:start+count]` and an object is
+  a new or changed item. Any other changed field holds its new value. `{"$full": snapshot}` is a
+  delta with no base: a run resumed with `--continue` from a file that did not store the step
+  before writes one on its first step.
+- `snapshot_hash` is the hash of the snapshot on every step, rebuilt or not.
+
+`Run.step_snapshots()` yields the rebuilt snapshot of every step and `Run.snapshot_at(step)`
+returns one; `Run.turn_snapshots()` still returns the first of each turn plus the final one.
+Files written before deltas have `snapshot` on turn-first steps only and no `delta`: their
+other steps rebuild to `None`, and every reader works on both kinds. A step with no delta leaves
+the key out, as before.
+
+The header and every `continue` line record the `schema_version` they were written with. It is
+0.8 since deltas (snapshots themselves did not change and still record 0.7), and a reader
+refuses a file from a newer schema with a message to upgrade Napoleon. Napoleon from before 0.8
+does not check: it fails with a validation error on the first step that has a `delta` or the
+first `continue` line.
+
+Size (measured): a full snapshot on every step would make a live Standard-map file 8 to 12
+times larger and a fake `civbench` file about 6 to 7 times, so deltas are used. Deltas add
+3 to 20 percent to a fake `civbench` file. Live files can't be measured the same way yet
+(none has deltas), but the turn-to-turn delta of live snapshots is about 9.5 KB against about
+70 KB for a snapshot, which caps the live file at 2.2 to 2.5 times today's.
+
 ## Top level
 
 | Key | What it holds |

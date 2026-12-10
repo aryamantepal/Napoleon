@@ -8,7 +8,7 @@ from napoleon.env import CivEnv
 from napoleon.fake.game import DISTRICT_OFFERS, DISTRICT_RADIUS, PRODUCTION, FakeCivGame
 from napoleon.hexgrid import distance, neighbors
 from napoleon.schema import (
-    SCHEMA_VERSION,
+    SNAPSHOT_SCHEMA_VERSION,
     Coord,
     EndTurn,
     ImproveTile,
@@ -33,7 +33,7 @@ def one_city(techs=("pottery", "writing")):
 
 
 def test_schema_adds_a_tile_to_set_production_and_old_files_load():
-    assert SCHEMA_VERSION == "0.7"
+    assert SNAPSHOT_SCHEMA_VERSION == "0.7"
     old = parse_action({"type": "set_production", "city_id": 1, "item": "library"})
     assert old == SetProduction(city_id=1, item="library") and old.at is None
     new = parse_action(

@@ -40,7 +40,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-SCHEMA_VERSION = "0.7"
+# The schema a run file's header records; a reader refuses a file with a newer one
+# (``napoleon.recording``). 0.8: step lines can carry a snapshot ``delta``.
+SCHEMA_VERSION = "0.8"
+# What a snapshot records: the schema version at which the snapshot's own shape last changed.
+# Snapshot hashes include it, so bumping it moves every probe's fingerprint: bump it (to
+# SCHEMA_VERSION) only with a change to the snapshot.
+SNAPSHOT_SCHEMA_VERSION = "0.7"
 
 
 class _Model(BaseModel):
@@ -312,7 +318,7 @@ def parse_action(data: dict | str) -> Action:
 class Snapshot(_Model):
     """Everything one player can see at one decision point."""
 
-    schema_version: str = SCHEMA_VERSION
+    schema_version: str = SNAPSHOT_SCHEMA_VERSION
     turn: int
     max_turns: int
     player: Player

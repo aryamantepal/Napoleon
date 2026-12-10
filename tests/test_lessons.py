@@ -12,7 +12,7 @@ from napoleon.cli import main
 from napoleon.env import CivEnv
 from napoleon.fake import FakeCivGame
 from napoleon.lessons import scores
-from napoleon.lessons.export import export, turn_records
+from napoleon.lessons.export import export, records
 from napoleon.lessons.library import (
     EMPTY,
     LessonAgent,
@@ -287,12 +287,15 @@ def test_judge_keeps_a_small_dip_inside_the_noise(tmp_path):
 # Export -----------------------------------------------------------------------------
 
 
-def test_turn_records_pair_snapshot_plan_and_outcome(runs):
-    recs = list(turn_records(load_run(runs[0]), horizon=3))
-    assert [r["turn"] for r in recs] == list(range(1, 13))
+def test_records_pair_snapshot_plan_and_outcome(runs):
+    run = load_run(runs[0])
+    recs = list(records(run, horizon=3))
+    assert [r["step"] for r in recs] == list(range(len(run.steps)))  # one per step
+    assert sorted({r["turn"] for r in recs}) == list(range(1, 13))
     r = recs[0]
-    assert r["snapshot"]["turn"] == 1 and r["plan"]
-    assert r["outcome"]["score_after"] == recs[3]["outcome"]["score"]
+    assert r["snapshot"].turn == 1 and len(r["plan"]) == 1
+    first = {r["turn"]: r for r in reversed(recs)}  # each turn's first step
+    assert r["outcome"]["score_after"] == first[4]["outcome"]["score"]
     assert r["outcome"]["gain"] == r["outcome"]["score_after"] - r["outcome"]["score"]
 
 
@@ -302,6 +305,7 @@ def test_export_formats(tmp_path, runs, fmt):
     info = export(runs, out, fmt)
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert info["records"] == len(rows) > 0 and info["runs"] == 3
+    assert len(rows) == sum(len(load_run(p).steps) for p in runs)  # greedy: every step is ok
     if fmt == "raw":
         assert {"snapshot", "plan", "outcome"} <= set(rows[0])
     elif fmt == "sft":
@@ -372,7 +376,9 @@ def test_turnplan_takes_lessons_and_exports_its_own_prompt(tmp_path):
     assert run.header.config["lessons"]["version"] == "v0001"
     events = [e for s in run.steps for e in s.agent_events if e["type"] == "lessons"]
     assert events and events[0]["ids"] == ["r-1"] and "Found the capital" in events[0]["text"]
-    rec = next(iter(turn_records(run)))
+    turn_recs = list(records(run))
+    assert [r["turn"] for r in turn_recs] == list(range(1, 5))  # the turnplan agent: per turn
+    rec = turn_recs[0]
     assert "Found the capital" in rec["lessons"] and rec["turn_plan"]["goal"] == "grow"
     sft = tmp_path / "tp.jsonl"
     export([out], sft, "sft")

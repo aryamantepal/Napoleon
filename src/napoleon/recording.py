@@ -2,9 +2,14 @@
 
 A run file holds one ``header`` line, then one ``step`` line per ``CivEnv.step`` call,
 then an optional ``footer``. Each step stores the action, the agent's reasoning, the
-result and timing. A full snapshot is stored on the first step of every turn (and on the
-first step of the run); other steps carry only a hash of the snapshot they saw, which
-keeps files small while still letting a viewer rebuild every turn.
+result and timing. The snapshot a step's agent saw is stored on the first step of every
+turn (and of the run) in full, and on every other step as a delta against the previous
+step's snapshot (``napoleon.snapdelta``). ``Run.step_snapshots`` rebuilds all of them.
+Files written before deltas have a full snapshot on turn-first steps only; their other
+steps have no snapshot, only its hash.
+
+The header (and each ``continue`` line) records the ``SCHEMA_VERSION`` it was written with, and
+a reader refuses a file from a newer schema with a message to upgrade Napoleon.
 """
 
 from __future__ import annotations
@@ -12,15 +17,17 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Iterator, Sequence
+from collections import deque
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from napoleon import __version__
+from napoleon import __version__, snapdelta
 from napoleon.schema import SCHEMA_VERSION, Action, Snapshot, StepResult
 from napoleon.usage import Usage
 
@@ -47,7 +54,8 @@ class StepRecord(_Model):
     step: int
     turn: int
     snapshot_hash: str
-    snapshot: Snapshot | None = None
+    snapshot: Snapshot | None = None  # in full, on the first step of each turn
+    delta: snapdelta.Delta | None = None  # on the other steps: changes since the step before
     action: Action | None = None
     raw_action: Any = None
     reasoning: str | None = None
@@ -55,6 +63,11 @@ class StepRecord(_Model):
     elapsed_ms: float = 0.0
     usage: Usage | None = None
     agent_events: list[dict[str, Any]] = Field(default_factory=list)
+
+    @property
+    def has_snapshot(self) -> bool:
+        """True when the snapshot this step saw can be rebuilt (see ``Run.step_snapshots``)."""
+        return self.snapshot is not None or self.delta is not None
 
 
 class RunFooter(_Model):
@@ -72,6 +85,7 @@ class ContinueRecord(_Model):
     kind: Literal["continue"] = "continue"
     continued_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     commit: str | None = None
+    schema_version: str = SCHEMA_VERSION
     napoleon_version: str = __version__
     agent: str
     config: dict[str, Any] = Field(default_factory=dict)
@@ -100,12 +114,26 @@ class ResumeState:
     steps: list[StepRecord]
     next_step: int
     last_turn: int | None  # turn of the last StepRecord (drives full-snapshot-per-turn)
+    last_state: snapdelta.Dump | None  # the last step's snapshot, if it can be rebuilt
     expected_turn: int | None  # turn the live game is expected to be at now
     done: bool
 
 
 def snapshot_hash(snap: Snapshot) -> str:
     return hashlib.sha256(snap.model_dump_json().encode()).hexdigest()[:16]
+
+
+def step_states(steps: Iterable[StepRecord]) -> Iterator[snapdelta.Dump | None]:
+    """The snapshot dump each step saw, or ``None`` where the file did not store it."""
+    state: snapdelta.Dump | None = None
+    for step in steps:
+        if step.snapshot is not None:
+            state = step.snapshot.model_dump(mode="json")
+        elif step.delta is not None and (state is not None or snapdelta.FULL in step.delta):
+            state = snapdelta.apply(state or {}, step.delta)
+        else:
+            state = None
+        yield state
 
 
 def inspect_resume(path: str | Path) -> ResumeState:
@@ -144,11 +172,13 @@ def inspect_resume(path: str | Path) -> ResumeState:
         raise ValueError(f"{p}: no header line")
     if done:
         raise ValueError(f"{p}: run is already done (footer reason 'done')")
+    tail = deque(step_states(steps), maxlen=1)
     return ResumeState(
         header=header,
         steps=steps,
         next_step=next_step,
         last_turn=last_turn,
+        last_state=tail[0] if tail else None,
         expected_turn=expected_turn,
         done=done,
     )
@@ -165,6 +195,7 @@ class Recorder:
         self._write(header)
         self._step = 0
         self._last_turn: int | None = None
+        self._last_state: snapdelta.Dump | None = None  # the snapshot of the step before
 
     @classmethod
     def resume(
@@ -192,6 +223,7 @@ class Recorder:
             rec._write(gap)
         rec._step = state.next_step
         rec._last_turn = state.last_turn
+        rec._last_state = state.last_state
         return rec
 
     @property
@@ -209,14 +241,24 @@ class Recorder:
         agent_events: Sequence[dict[str, Any]] = (),
     ) -> StepRecord:
         """Record one step. ``seen`` is the snapshot the agent acted on."""
-        full = seen if seen.turn != self._last_turn else None
+        state = seen.model_dump(mode="json")
+        full: Snapshot | None = None
+        delta: snapdelta.Delta | None = None
+        if seen.turn != self._last_turn:
+            full = seen
+        elif self._last_state is not None:
+            delta = snapdelta.diff(self._last_state, state)
+        else:  # resumed mid-turn from a file that did not store the step before
+            delta = {snapdelta.FULL: state}
         self._last_turn = seen.turn
+        self._last_state = state
         typed = action if isinstance(action, BaseModel) else None
         rec = StepRecord(
             step=self._step,
             turn=seen.turn,
             snapshot_hash=snapshot_hash(seen),
             snapshot=full,
+            delta=delta,
             action=typed,
             raw_action=None if typed is not None else action,
             reasoning=reasoning,
@@ -252,7 +294,9 @@ class Recorder:
             self._fh.close()
 
     def _write(self, model: BaseModel) -> None:
-        self._fh.write(model.model_dump_json() + "\n")
+        # A step without a delta leaves the key out, as files before deltas did.
+        skip = {"delta"} if isinstance(model, StepRecord) and model.delta is None else None
+        self._fh.write(model.model_dump_json(exclude=skip) + "\n")
         self._fh.flush()
 
 
@@ -263,12 +307,52 @@ class Run(_Model):
     continues: list[ContinueRecord] = Field(default_factory=list)
     gaps: list[GapRecord] = Field(default_factory=list)
 
+    def step_snapshots(self) -> Iterator[Snapshot | None]:
+        """The snapshot each step's agent saw, one per step in order; ``None`` for a step of
+        an older file that did not store it."""
+        for step, state in zip(self.steps, step_states(self.steps), strict=True):
+            if step.snapshot is not None:
+                yield step.snapshot
+            else:
+                yield Snapshot.model_validate(state) if state is not None else None
+
+    def snapshot_at(self, step: int) -> Snapshot | None:
+        """The snapshot the agent saw at ``self.steps[step]`` (see ``step_snapshots``)."""
+        if not 0 <= step < len(self.steps):
+            raise IndexError(f"step {step} out of range for {len(self.steps)} steps")
+        return next(islice(self.step_snapshots(), step, None))
+
     def turn_snapshots(self) -> list[Snapshot]:
         """The snapshot at the start of each turn, in order, plus the final one."""
         snaps = [s.snapshot for s in self.steps if s.snapshot is not None]
         if self.footer is not None:
             snaps.append(self.footer.final_snapshot)
         return snaps
+
+
+class NewerSchemaError(ValueError):
+    """A run file written with a newer schema than this Napoleon reads."""
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def _check_schema(data: dict[str, Any], where: str) -> None:
+    """Refuse a header or ``continue`` line written with a newer schema than this one's."""
+    theirs = data.get("schema_version")
+    if theirs is None:
+        return
+    try:
+        newer = _version(str(theirs)) > _version(SCHEMA_VERSION)
+    except ValueError:
+        newer = True
+    if newer:
+        by = data.get("napoleon_version", "?")
+        raise NewerSchemaError(
+            f"{where}: written with schema {theirs} (napoleon {by}), but this napoleon "
+            f"({__version__}) reads schema {SCHEMA_VERSION} and older; upgrade napoleon"
+        )
 
 
 def iter_records(path: str | Path) -> Iterator[Record]:
@@ -284,6 +368,8 @@ def iter_records(path: str | Path) -> Iterator[Record]:
             if not line.strip():
                 continue
             data = json.loads(line)
+            if data.get("kind") in ("header", "continue"):
+                _check_schema(data, f"{path}:{n}")
             try:
                 yield kinds[data["kind"]].model_validate(data)
             except KeyError as exc:
