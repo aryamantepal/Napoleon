@@ -38,6 +38,7 @@ napoleon run --agent greedy --scenario skirmish --turns 30
 napoleon metrics runs/fake-greedy-default-0.jsonl
 napoleon replay runs/fake-greedy-default-0.jsonl   # writes .replay.json and .replay.html
 napoleon compare runs/a.jsonl runs/b.jsonl --html compare.html
+pip install -e ".[clip]" && napoleon clip runs/fake-greedy-default-0.jsonl --out clip.gif --turns 10-40
 napoleon run --agent direct --turns 20             # Ollama on localhost, model qwen3:8b
 napoleon run --agent direct --model qwen2.5:7b-instruct --base-url http://localhost:1234/v1
 napoleon run --agent react --turns 20              # same flags as direct
