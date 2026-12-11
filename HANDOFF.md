@@ -195,3 +195,13 @@ Add entries at the bottom, newest last: date, agent/session, what you did, where
   - The #114 PR body now lists a known gap: the 10% forced-turn limit counts the whole report, so a model looping on one side only (new or base) can still pass the gate.
   - **#105 reruns parked.** They are estimated at 20–45 GPU-hours per flag. The flags are off by default, and #105 stays draft. No LLM SPRTs until the `set_research` loop is fixed. Any future rerun runs on Qualia.
   - The local branches `ci-hypothesis-marker`, `sprt-turn-limit`, `per-step-snapshots` and `replay-clip` (each checked out in `.claude/worktrees/`) and `handoff-2026-12-09` still point at the pre-rebase heads. I left them alone.
+- 2026-12-10, terminal-b: timed #114 (7328235) with qwen3:8b `--no-think`, `direct+turn_log`, fake default seed 0, 20 turns, 50 steps a turn. Measured 2070 s for one side: 589 steps, 3.51 s/step, 29.45 steps/turn (max 50), 582 LLM calls, 7 of 20 turns force-ended (35%, above the gate's 10%). Run file: `/private/tmp/claude-501/s/121941381740/scratchpad/timing2/t20-default-seed0.jsonl`.
+  - Cancelled the 60-turn timing run (pid 48908) at turn 13. Its partial rate is 34 steps/turn at 3.41 s/step.
+  - Extrapolated, for paired games with both sides LLM, run one after another on the Mac: 20 turns is 6.9 h for 6 games and 13.8 h for 12. 60 turns is 20.7 h and 41.4 h (linear), with an upper bound of 35 h and 70 h.
+  - Issue draft `/tmp/napoleon-issue-set-research-loop.md` (not filed): 210 of 315 set_research calls were illegal, each re-choosing the current tech. `DirectAgent` never sees the `illegal action:` error, and the prompt's "available" list includes the current tech.
+  - Next: fix the feedback loop before the #105 LLM SPRTs, or they will likely trip the gate's forced-turn rule.
+- 2026-12-10, session "terminal-c": the illegal set_research loop. Branch `fix-illegal-action-feedback` (2e9a53c, 0a168fb; from f3523a4; not pushed). `TurnLog` now marks each action ok or refused and, after a refusal, names the legal actions of that type. DirectAgent and VoyagerAgent forward `observe_result` to it. The Research/Civics "available" list now leaves out the current one, which the fake game's legal list already did.
+  - A stub-LLM test fails without the fix (5 repeats of the refused tech) and passes with it.
+  - ruff, mypy and deep hypothesis pass. pytest fails only the lock test. The gate fails on 10 stale probes (2 from 2e9a53c alone). The lock is untouched.
+  - Next: the maintainer picks whether to keep 0a168fb (8 extra SPRTs). Then `fingerprint --write` and the qwen3:8b SPRTs. Rebase onto b979bef first.
+  - Not measured on any real model.
