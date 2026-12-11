@@ -233,3 +233,10 @@ Add entries at the bottom, newest last: date, agent/session, what you did, where
     3. If the production loop shows up there, settle `set_production` per city the same way.
     4. No SPRTs were run this session.
   - **Merged** after the maintainer said yes, each with a merge commit once test (3.11), test (3.13), Properties (deep) and Behaviour gate passed: #118 (marked ready first) d26ec6b, then #119 be90e5e. main is at be90e5e. Next step 1 is done; steps 2–4 stand.
+  - **Next step 2, second seed.** I ran the same check on main 5ad3558, which includes #118: qwen3:8b `--no-think`, direct+turn_log, fake default **seed 1**, 20 turns, 50 steps/turn. Result: 185 steps, 4.68 s/step, 9.25 steps/turn, **0 of 20 forced**, 8 of 32 set_research refused. Across both seeds 1 of 40 turns was forced (2.5%), under the gate's 10%. That's n=2, on the Mac.
+    - The machine wasn't idle: it was on battery under `caffeinate -i` (it didn't sleep), and BTLEServer was at 100% CPU. No other project's workers were running. So the s/step figure is rough, but the step and forced-turn counts don't depend on load.
+    - The production loop from seed 0's turn 11 didn't come back (11 set_production orders in the whole game), so I didn't change `set_production`.
+    - A new near-loop: a refused `move_unit` gets re-sent unchanged. Turn 12 took 31 steps, with 21 of 25 move orders refused. Unit 7 was sent to (1,-2) 11 times and unit 5 to (1,-4) 9 times. That's the longest run of refusals in a row, 15. It didn't force a turn. If it does on another seed, give a refused move the same `Why:` line and list of the unit's other legal actions that #118 gives builder orders.
+    - 3 steps had no parseable action (all in turn 12).
+    - Run file (scratchpad, may be cleared): `/private/tmp/claude-501/s/589713619389/scratchpad/forced/main-5ad3558-seed1.jsonl`.
+    - Next: the #105 ablation SPRTs can go ahead under the 10% rule. They're parked for Qualia (2026-12-10 terminal-a entry). No SPRTs were run this session.
