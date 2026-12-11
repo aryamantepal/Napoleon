@@ -232,3 +232,4 @@ Add entries at the bottom, newest last: date, agent/session, what you did, where
     2. Before the #105 LLM SPRTs, confirm forced turns stay under 10% on an idle machine or a second seed. This result is n=1.
     3. If the production loop shows up there, settle `set_production` per city the same way.
     4. No SPRTs were run this session.
+  - **Merged** after the maintainer said yes, each with a merge commit once test (3.11), test (3.13), Properties (deep) and Behaviour gate passed: #118 (marked ready first) d26ec6b, then #119 be90e5e. main is at be90e5e. Next step 1 is done; steps 2–4 stand.
