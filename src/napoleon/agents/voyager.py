@@ -26,7 +26,7 @@ from napoleon.agents.prompting import (
 )
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, clean_reply, extract_json, make_client
-from napoleon.schema import Action, Snapshot
+from napoleon.schema import Action, Snapshot, StepResult
 from napoleon.skills import (
     Skill,
     SkillError,
@@ -190,6 +190,11 @@ class VoyagerAgent:
         if self.turn_log:
             self.turn_log.note(snapshot, decision.action)
         return decision
+
+    def observe_result(self, decision: Decision, result: StepResult, nxt: Snapshot) -> None:
+        """With the turn log on, a refused action is marked and explained in the next prompt."""
+        if self.turn_log:
+            self.turn_log.observe(result, nxt)
 
     def _decide(self, snapshot: Snapshot) -> Decision:
         if self.active is not None:
