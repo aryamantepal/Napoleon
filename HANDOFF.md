@@ -205,3 +205,30 @@ Add entries at the bottom, newest last: date, agent/session, what you did, where
   - ruff, mypy and deep hypothesis pass. pytest fails only the lock test. The gate fails on 10 stale probes (2 from 2e9a53c alone). The lock is untouched.
   - Next: the maintainer picks whether to keep 0a168fb (8 extra SPRTs). Then `fingerprint --write` and the qwen3:8b SPRTs. Rebase onto b979bef first.
   - Not measured on any real model.
+- 2026-12-11, session "duet" (worked only on duet-labeled issues and PRs). This follows up terminal-b's timing run and terminal-c's branch from 2026-12-10. All counts below are from one game (n=1).
+  - **terminal-c's branch.** #117 (merged, main 02723b4, closes #116) superseded `fix-illegal-action-feedback`, which had been rebased to af7ec0a on b979bef and never pushed. I deleted the branch and its worktree `../Napoleon-fix-illegal-action-feedback`. Two of its changes were not carried over:
+    - The Research/Civics "available" list leaving out the current tech. It moves 10 LLM probe fingerprints. The hunk is quoted in #118.
+    - The `-> ok` marks. They would rewrite every turn-log probe prompt.
+  - **terminal-b's check, rerun on main 02723b4.** Same setup: qwen3:8b `--no-think`, direct+turn_log, fake default seed 0, 20 turns, 50 steps/turn. Result: 633 steps, 5.01 s/step, 31.65 steps/turn, 11 of 20 turns forced (55%), 97 of 404 set_research refused.
+    - #117 cut the refusals but not the loop. qwen switched between techs and each switch was accepted, for example about 35 masonry↔mining switches in one turn, with end_turn legal the whole time.
+    - Refused builder orders gave no reason, and one turn had 15 in a row.
+  - **Draft #118** (`duet-forced-turns`, c46ab88, labeled duet, not merged):
+    - Once the model goes back on a research or civic pick, that choice is settled for the rest of the turn, and that action type is left out of the prompt's legal actions.
+    - A refused builder order gets a `Why:` line, and the note lists that unit's other legal actions.
+    - The same check on the branch: 196 steps, 4.77 s/step, 9.80 steps/turn, 1 of 20 forced (5%), 17 of 52 set_research refused. Every builder refusal was followed by a different action on the next step.
+    - `napoleon gate --base-ref origin/main` passes with no probe moved. `sprt/fingerprints.json` and the waivers are untouched.
+  - **Timing caveats.**
+    - The first main attempt is invalid: the Mac was on battery and slept. I killed it at turn 9 and kept the partial file as `main-02723b4-t20-seed0.slept-partial.jsonl`.
+    - The rerun was on AC power under `caffeinate -i -s`, but the machine was not idle. Six node workers from another project started at 08:28:54Z, partway through the main run, and kept running through the branch run. BTLEServer was at 100% CPU throughout.
+    - So the s/step figures are not clean. Main averaged 4.43 s/step before those workers started and 5.51 after, though turn length also affects that number. Steps/turn and forced-turn counts don't depend on machine load.
+    - Before a timing run, check `ps` for other projects' workers.
+  - **Remaining loops on the branch.**
+    - Turn 11 was forced by a `set_production` loop: city 4 switched between builder and settler 27 times, all accepted. #118 doesn't touch production.
+    - About one set_research per turn is refused, a re-send of the current tech at the start of the turn. The "available" change would fix this, but it moves 10 probes.
+  - **Cost.** At 9.80 steps/turn, one 20-turn side takes about 935 s, against terminal-b's 2070 s. That makes 6 paired 20-turn games about 3.1 h instead of 6.9 h, and 12 about 6.2 h instead of 13.8 h (n=1, Mac).
+  - **Run files** (scratchpad, may be cleared): `/private/tmp/claude-501/s/780235535916/scratchpad/timing/main.jsonl`, `/private/tmp/claude-501/s/780235535916/scratchpad/timing/branch.jsonl`, and `/private/tmp/claude-501/s/780235535916/scratchpad/timing/main-02723b4-t20-seed0.slept-partial.jsonl`.
+  - **Next.**
+    1. The maintainer reviews #118.
+    2. Before the #105 LLM SPRTs, confirm forced turns stay under 10% on an idle machine or a second seed. This result is n=1.
+    3. If the production loop shows up there, settle `set_production` per city the same way.
+    4. No SPRTs were run this session.
