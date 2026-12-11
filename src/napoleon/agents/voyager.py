@@ -231,7 +231,7 @@ class VoyagerAgent:
         return Decision(outcome.raw, why, usage)
 
     def _prompt(self, snap: Snapshot) -> str:
-        text = render_snapshot(snap)
+        text = render_snapshot(self.turn_log.view(snap) if self.turn_log else snap)
         shown = self.library.retrieve(retrieval_query(snap), self.retrieve_k)
         if shown:
             text += "\n\nRelevant skills in your library:\n" + "\n".join(

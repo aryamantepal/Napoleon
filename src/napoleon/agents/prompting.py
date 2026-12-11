@@ -269,11 +269,60 @@ def _already_set(payload: dict, snap: Snapshot) -> str | None:
     return None
 
 
+# Builder orders: the game only says "illegal action", so the note works the reason out.
+_BUILDER_ORDERS = ("improve_tile", "remove_feature")
+
+
+def _builder_reason(payload: dict, snap: Snapshot) -> str | None:
+    """Why the game refused a builder order, read off the snapshot, or None if it can't tell."""
+    if payload.get("type") not in _BUILDER_ORDERS:
+        return None
+    uid = payload.get("unit_id")
+    unit = next((u for u in snap.units if u.id == uid and u.owner == snap.player.id), None)
+    if unit is None:
+        return f"you have no unit {uid}."
+    name = f"{unit.type} {unit.id}"
+    if unit.type != "builder":
+        return f"{name} is not a builder; only builders improve or clear tiles."
+    if unit.charges <= 0:
+        return f"{name} has no build charges left."
+    if unit.moves_left <= 0:
+        return f"{name} has no moves left this turn; it can work a tile again next turn."
+    at = f"({unit.coord.q},{unit.coord.r})"
+    if any(c.coord == unit.coord for c in snap.cities):
+        return f"{name} stands on a city center at {at}, and a builder can't work a city center."
+    tile = next((t for t in snap.tiles if t.coord == unit.coord), None)
+    if tile is None:
+        return None
+    if tile.owner != snap.player.id:
+        return (
+            f"{name} stands at {at}, outside your borders, and a builder only works tiles your "
+            "cities own. Move it onto one of your tiles first."
+        )
+    if tile.district:
+        return f"{at} is taken by a {tile.district} district."
+    city = next((c for c in snap.cities if c.production_at == unit.coord), None)
+    if city is not None:
+        return f"{at} is taken by the {city.production} district city {city.id} is building."
+    if payload["type"] == "remove_feature":
+        return None if tile.feature else f"there is no feature to remove at {at}."
+    if tile.improvement:
+        return f"{at} already has a {tile.improvement}."
+    here = ", ".join(t for t in (tile.terrain, tile.feature, tile.resource) if t)
+    return f"a {payload.get('improvement')} can't be built at {at} ({here})."
+
+
 def refusal_note(
-    action: object, error: str | None, snap: Snapshot, limit: int = REFUSAL_OPTIONS
+    action: object,
+    error: str | None,
+    snap: Snapshot,
+    limit: int = REFUSAL_OPTIONS,
+    *,
+    offer: bool = True,
 ) -> str:
     """What to tell a model whose last action the game refused: what was refused and why, and
     the legal actions of the same type (for the same unit, city or slot) it could send instead.
+    ``offer=False`` leaves the alternatives out, for a choice the model should leave alone.
 
     ``snap`` is the game after the refusal, which a refusal leaves unchanged. Without this a
     model that never learns an order was refused sends it again: qwen3:8b re-chose its current
@@ -299,22 +348,36 @@ def refusal_note(
     same = _already_set(payload, snap)
     if same:
         lines.append(same)
+    why = _builder_reason(payload, snap)
+    if why:
+        lines.append(f"Why: {why}")
+    if not offer:
+        return "\n\n" + "\n".join(lines)
     subject = {k: payload[k] for k in _SUBJECT_FIELDS if k in payload}
     whom = "".join(f" for {k.removesuffix('_id')} {v}" for k, v in subject.items())
-    options = [
-        a
-        for a in snap.legal_actions
-        if a.type == kind and all(getattr(a, k, None) == v for k, v in subject.items())
-    ]
+
+    def ours(a: Action) -> bool:
+        return all(getattr(a, k, None) == v for k, v in subject.items())
+
+    options = [a for a in snap.legal_actions if a.type == kind and ours(a)]
+    label = f"{kind} actions{whom}"
+    if not options and why:
+        # Name what the builder can do instead, or the model keeps trying orders it can't give.
+        options, label = [a for a in snap.legal_actions if ours(a)], f"actions{whom}"
     if not options:
         lines.append(f"No {kind} action{whom} is legal now. Pick another action from the list.")
         return "\n\n" + "\n".join(lines)
     head = "If you want to change it, the legal" if same else "The legal"
-    lines.append(f"{head} {kind} actions{whom} now ({len(options)}):")
+    lines.append(f"{head} {label} now ({len(options)}):")
     lines += [f"- {action_json(a)}" for a in options[:limit]]
     if len(options) > limit:
         lines.append(f"- ... {len(options) - limit} more in the legal actions list")
     return "\n\n" + "\n".join(lines)
+
+
+# Choices a model flips between within a turn: action type -> (the field naming the choice,
+# the word for it, the snapshot tree it changes).
+_SETTLES = {"set_research": ("tech", "research", "tech"), "set_civic": ("civic", "civic", "civics")}
 
 
 class TurnLog:
@@ -328,6 +391,12 @@ class TurnLog:
     When the agent passes on what the game answered (``observe``), a refused action is marked
     in the list, and the next prompt says why it was refused and names the legal actions of
     the same type (``refusal_note``), so the model stops re-sending it.
+
+    Research and civics are *settled* for the rest of a turn once the model goes back on them:
+    it sets one back to a pick it already made this turn, or re-sends the current one after
+    choosing this turn. Then the prompt says the choice stays until next turn, and ``view``
+    leaves its options out of the legal actions shown. qwen3:8b otherwise flipped between two
+    techs for 30-odd steps a turn while it could have ended the turn.
     """
 
     def __init__(self, limit: int = 20) -> None:
@@ -336,24 +405,52 @@ class TurnLog:
         self.actions: list[str] = []
         self._last: object = None  # the last action noted, until the game answers it
         self._refusal: str | None = None  # the note on the last action, if it was refused
+        self._picks: dict[str, list[str]] = {}  # this turn's accepted research and civic picks
+        self._settled: set[str] = set()  # the action types of _SETTLES settled this turn
 
     def reset(self) -> None:
         self.turn, self.actions = None, []
         self._last, self._refusal = None, None
+        self._picks, self._settled = {}, set()
 
     def note(self, snap: Snapshot, action: object) -> None:
         if snap.turn != self.turn:
             self.turn, self.actions = snap.turn, []
+            self._picks, self._settled = {}, set()
         text = action_json(action) if isinstance(action, BaseModel) else str(action)[:200]
         self.actions.append(text)
         self._last, self._refusal = action, None
 
     def observe(self, result: StepResult, nxt: Snapshot) -> None:
         """Record the game's answer to the action noted last; ``nxt`` is the game after it."""
-        if result.ok or not self.actions or nxt.turn != self.turn:
+        if not self.actions or nxt.turn != self.turn:
+            return
+        kind = self._settle(result.ok)
+        if result.ok:
             return
         self.actions[-1] += " (refused)"
-        self._refusal = refusal_note(self._last, result.error, nxt)
+        self._refusal = refusal_note(self._last, result.error, nxt, offer=kind not in self._settled)
+
+    def _settle(self, ok: bool) -> str | None:
+        """Count a research or civic pick, and settle it if the model went back on it."""
+        kind = getattr(self._last, "type", None)
+        if not isinstance(kind, str) or kind not in _SETTLES:
+            return None
+        pick = str(getattr(self._last, _SETTLES[kind][0]))
+        picks = self._picks.setdefault(kind, [])
+        if picks and (not ok or pick in picks):
+            self._settled.add(kind)
+        if ok:
+            picks.append(pick)
+        return kind
+
+    def view(self, snap: Snapshot) -> Snapshot:
+        """``snap`` as the prompt should show it: without the options of a settled choice."""
+        settled = {k for k in self._settled if getattr(snap, _SETTLES[k][2]).current}
+        if snap.turn != self.turn or not settled:
+            return snap
+        legal = tuple(a for a in snap.legal_actions if a.type not in settled)
+        return snap.model_copy(update={"legal_actions": legal})
 
     def render(self, snap: Snapshot) -> str:
         if snap.turn != self.turn or not self.actions:
@@ -362,7 +459,19 @@ class TurnLog:
         more = len(self.actions) - len(shown)
         head = f"\n\nYour actions so far this turn ({len(self.actions)}"
         head += f", last {len(shown)} shown):" if more else "):"
-        return head + "\n" + "\n".join(f"- {a}" for a in shown) + (self._refusal or "")
+        text = head + "\n" + "\n".join(f"- {a}" for a in shown) + (self._refusal or "")
+        for kind in sorted(self._settled):
+            _, word, tree = _SETTLES[kind]
+            current = getattr(snap, tree).current
+            if current:
+                picks = ", ".join(self._picks.get(kind, []))
+                text += (
+                    f"\n\nYou have already set {word} this turn ({picks}). It stays {current} "
+                    f"until next turn, so {kind} is left out of the legal actions."
+                )
+        if self._settled and any(a.type == "end_turn" for a in snap.legal_actions):
+            text += "\nNothing blocks the turn: end it once your units and cities are done."
+        return text
 
 
 def direct_messages(snap: Snapshot, cot: bool = True, lessons: str = "") -> list[dict[str, str]]:

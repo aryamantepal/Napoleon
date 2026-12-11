@@ -68,7 +68,8 @@ class DirectAgent:
             self.fewshot.reset(seed)
 
     def act(self, snapshot: Snapshot) -> Decision:
-        messages = direct_messages(snapshot, self.cot, self.lessons + self._stance)
+        shown = self.turn_log.view(snapshot) if self.turn_log else snapshot
+        messages = direct_messages(shown, self.cot, self.lessons + self._stance)
         if self.turn_log:
             messages[-1]["content"] += self.turn_log.render(snapshot)
         if self.fewshot:
