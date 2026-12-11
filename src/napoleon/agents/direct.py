@@ -6,7 +6,7 @@ from napoleon.agents.base import Decision
 from napoleon.agents.prompting import TurnLog, direct_messages, parse_reply, retry_note
 from napoleon.fewshot import make_fewshot
 from napoleon.llm import LLMClient, make_client
-from napoleon.schema import Snapshot
+from napoleon.schema import Snapshot, StepResult
 from napoleon.stance import stance_section
 from napoleon.usage import Usage
 
@@ -90,6 +90,11 @@ class DirectAgent:
         why = f"unusable output after {self.max_retries + 1} attempts: {parsed.error}"
         self._log(snapshot, parsed.raw)
         return Decision(parsed.raw, why, usage)
+
+    def observe_result(self, decision: Decision, result: StepResult, nxt: Snapshot) -> None:
+        """With the turn log on, a refused action is marked and explained in the next prompt."""
+        if self.turn_log:
+            self.turn_log.observe(result, nxt)
 
     def _log(self, snapshot: Snapshot, action: object) -> None:
         if self.turn_log:

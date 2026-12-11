@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from napoleon.hexgrid import distance
 from napoleon.llm import clean_reply, extract_json
-from napoleon.schema import Action, Snapshot, Yields, parse_action
+from napoleon.schema import Action, Snapshot, StepResult, Yields, parse_action
 
 GAME_RULES = """\
 You are playing a turn-based 4X strategy game (a small Civilization-like game) as player 0.
@@ -247,6 +247,76 @@ def render_snapshot(
     return "\n".join(lines)
 
 
+# The fields that say which unit, city or policy slot an order is for.
+_SUBJECT_FIELDS = ("unit_id", "city_id", "slot")
+# How many legal alternatives a refusal note lists before summarizing the rest.
+REFUSAL_OPTIONS = 12
+
+
+def _already_set(payload: dict, snap: Snapshot) -> str | None:
+    """Why a refused order would have changed nothing, when it re-sends what is already set."""
+    kind = payload.get("type")
+    if kind == "set_research" and snap.tech.current and payload.get("tech") == snap.tech.current:
+        return f"{snap.tech.current} is already your current research, so setting it does nothing."
+    if kind == "set_civic" and snap.civics.current and payload.get("civic") == snap.civics.current:
+        return f"{snap.civics.current} is already your current civic, so setting it does nothing."
+    if kind == "set_production":
+        city = next((c for c in snap.cities if c.id == payload.get("city_id")), None)
+        if city is not None and city.production and payload.get("item") == city.production:
+            return (
+                f"city {city.id} is already building {city.production}, so setting it does nothing."
+            )
+    return None
+
+
+def refusal_note(
+    action: object, error: str | None, snap: Snapshot, limit: int = REFUSAL_OPTIONS
+) -> str:
+    """What to tell a model whose last action the game refused: what was refused and why, and
+    the legal actions of the same type (for the same unit, city or slot) it could send instead.
+
+    ``snap`` is the game after the refusal, which a refusal leaves unchanged. Without this a
+    model that never learns an order was refused sends it again: qwen3:8b re-chose its current
+    tech in 210 of 315 ``set_research`` calls, and the runner had to end 7 of 20 turns for it.
+    """
+    if isinstance(action, BaseModel):
+        payload: dict | None = action.model_dump(mode="json", exclude_none=True)
+        shown = action_json(action)
+    else:
+        payload = action if isinstance(action, dict) else None
+        shown = (json.dumps(action, separators=(",", ":")) if payload is not None else str(action))[
+            :200
+        ]
+    reason = (error or "refused").split(": {", 1)[0]  # the error repeats the action as JSON
+    lines = [f"Your last action was refused ({reason}): {shown}"]
+    kind = payload.get("type") if payload is not None else None
+    if kind == "end_turn":
+        lines.append("Resolve every blocker listed above before you end the turn.")
+        return "\n\n" + "\n".join(lines)
+    if payload is None or not isinstance(kind, str):
+        lines.append("Send one action copied exactly from the legal actions list.")
+        return "\n\n" + "\n".join(lines)
+    same = _already_set(payload, snap)
+    if same:
+        lines.append(same)
+    subject = {k: payload[k] for k in _SUBJECT_FIELDS if k in payload}
+    whom = "".join(f" for {k.removesuffix('_id')} {v}" for k, v in subject.items())
+    options = [
+        a
+        for a in snap.legal_actions
+        if a.type == kind and all(getattr(a, k, None) == v for k, v in subject.items())
+    ]
+    if not options:
+        lines.append(f"No {kind} action{whom} is legal now. Pick another action from the list.")
+        return "\n\n" + "\n".join(lines)
+    head = "If you want to change it, the legal" if same else "The legal"
+    lines.append(f"{head} {kind} actions{whom} now ({len(options)}):")
+    lines += [f"- {action_json(a)}" for a in options[:limit]]
+    if len(options) > limit:
+        lines.append(f"- ... {len(options) - limit} more in the legal actions list")
+    return "\n\n" + "\n".join(lines)
+
+
 class TurnLog:
     """The actions an agent has chosen so far this turn, for agents without memory.
 
@@ -254,21 +324,36 @@ class TurnLog:
     between two legal choices forever. Showing it its own moves since the turn began is
     the least memory that breaks that loop; it is off by default so the pure stateless
     baseline stays available.
+
+    When the agent passes on what the game answered (``observe``), a refused action is marked
+    in the list, and the next prompt says why it was refused and names the legal actions of
+    the same type (``refusal_note``), so the model stops re-sending it.
     """
 
     def __init__(self, limit: int = 20) -> None:
         self.limit = limit
         self.turn: int | None = None
         self.actions: list[str] = []
+        self._last: object = None  # the last action noted, until the game answers it
+        self._refusal: str | None = None  # the note on the last action, if it was refused
 
     def reset(self) -> None:
         self.turn, self.actions = None, []
+        self._last, self._refusal = None, None
 
     def note(self, snap: Snapshot, action: object) -> None:
         if snap.turn != self.turn:
             self.turn, self.actions = snap.turn, []
         text = action_json(action) if isinstance(action, BaseModel) else str(action)[:200]
         self.actions.append(text)
+        self._last, self._refusal = action, None
+
+    def observe(self, result: StepResult, nxt: Snapshot) -> None:
+        """Record the game's answer to the action noted last; ``nxt`` is the game after it."""
+        if result.ok or not self.actions or nxt.turn != self.turn:
+            return
+        self.actions[-1] += " (refused)"
+        self._refusal = refusal_note(self._last, result.error, nxt)
 
     def render(self, snap: Snapshot) -> str:
         if snap.turn != self.turn or not self.actions:
@@ -277,7 +362,7 @@ class TurnLog:
         more = len(self.actions) - len(shown)
         head = f"\n\nYour actions so far this turn ({len(self.actions)}"
         head += f", last {len(shown)} shown):" if more else "):"
-        return head + "\n" + "\n".join(f"- {a}" for a in shown)
+        return head + "\n" + "\n".join(f"- {a}" for a in shown) + (self._refusal or "")
 
 
 def direct_messages(snap: Snapshot, cot: bool = True, lessons: str = "") -> list[dict[str, str]]:
