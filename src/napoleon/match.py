@@ -77,8 +77,9 @@ def client_flags(args: argparse.Namespace) -> list[str]:
 
 class Finish(NamedTuple):
     """How one side's game ended: its final score, why it ended (``turn_limit``, ``victory``,
-    ``step_limit``, or ``cut off`` for a run file with no footer), the turns it completed and
-    how many of them the runner ended because the agent used the turn's step budget."""
+    ``defeat``, ``step_limit``, or ``cut off`` for a run file with no footer), the turns it
+    completed and how many of them the runner ended because the agent used the turn's step
+    budget."""
 
     score: int
     ended: str
@@ -99,8 +100,11 @@ def _finished(path: Path) -> Finish | None:
         return None
     final = run.footer.final_snapshot
     ended = run.footer.reason
-    if ended == "done":  # the game said it was over: past its last turn, or won before it
-        ended = "turn_limit" if final.turn > final.max_turns else "victory"
+    if ended == "done":  # the game said it was over: past its last turn, or won or lost before it
+        if (run.footer.outcome or "").startswith("defeat"):
+            ended = "defeat"
+        else:
+            ended = "turn_limit" if final.turn > final.max_turns else "victory"
     forced = sum(any(e.get("type") == FORCED_END_TURN for e in s.agent_events) for s in run.steps)
     return Finish(compute_metrics(run).final_score, ended, final.turn - 1, forced)
 

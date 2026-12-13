@@ -170,6 +170,16 @@ class Civ6Backend:
             self._snap, self._lookup = self._read_snapshot()
         return self._snap
 
+    def outcome(self) -> str | None:
+        """Why the game ended, from the last read (``describe_game_over``), ``"turn_limit"``
+        when it ran out of turns, or ``None`` while it goes on."""
+        snap = self.snapshot()
+        if not snap.done:
+            return None
+        if self._raw is not None and self._raw.game_over is not None:
+            return describe_game_over(self._raw.game_over)
+        return "turn_limit"
+
     def full_read(self) -> tuple[Snapshot, Lookup]:
         """A snapshot from a cold full read: nothing cached is used and nothing is kept."""
         raw = self.run(self._read_state(None, FULL, ReadCache()))
@@ -470,6 +480,21 @@ class Civ6Backend:
 
 class IncrementalMismatch(AssertionError):
     """An incremental snapshot differs from a full read (``verify="raise"``)."""
+
+
+def describe_game_over(status: Any) -> str:
+    """One line for a game-over status (civ6-mcp's ``GameOverStatus`` or ``live.GameOver``):
+    ``defeat: eliminated``, ``defeat: turn limit``, ``defeat: <winner> won (<victory>)`` or
+    ``victory: <victory>``. A dead local player is an elimination whatever else it says:
+    civ6-mcp reports the Defeat screen with no winner as a victory with the player dead."""
+    if not getattr(status, "player_alive", True):
+        return "defeat: eliminated"
+    kind = getattr(status, "victory_type", None) or "Unknown"
+    if getattr(status, "is_defeat", False):
+        if kind == "TurnLimit":
+            return "defeat: turn limit"
+        return f"defeat: {getattr(status, 'winner_name', None) or 'Unknown'} won ({kind})"
+    return f"victory: {kind}"
 
 
 def _stderr(line: str) -> None:

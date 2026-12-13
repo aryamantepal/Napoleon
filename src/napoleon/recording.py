@@ -77,6 +77,9 @@ class RunFooter(_Model):
     steps: int
     reason: str = "done"
     overhead_usage: Usage | None = None  # LLM use outside any step, such as a reflection
+    # How a game that ended on its own ended, when the backend says (``CivEnv.outcome``):
+    # "defeat: eliminated", "victory: ...", "turn_limit". Left out of the file when unknown.
+    outcome: str | None = None
 
 
 class ContinueRecord(_Model):
@@ -272,7 +275,11 @@ class Recorder:
         return rec
 
     def close(
-        self, final: Snapshot, reason: str = "done", overhead_usage: Usage | None = None
+        self,
+        final: Snapshot,
+        reason: str = "done",
+        overhead_usage: Usage | None = None,
+        outcome: str | None = None,
     ) -> None:
         if self._fh.closed:
             return
@@ -282,6 +289,7 @@ class Recorder:
                 steps=self._step,
                 reason=reason,
                 overhead_usage=overhead_usage,
+                outcome=outcome,
             )
         )
         self._fh.close()
@@ -295,7 +303,12 @@ class Recorder:
 
     def _write(self, model: BaseModel) -> None:
         # A step without a delta leaves the key out, as files before deltas did.
-        skip = {"delta"} if isinstance(model, StepRecord) and model.delta is None else None
+        # A footer without an outcome leaves the key out too, so older readers still load it.
+        skip: set[str] | None = None
+        if isinstance(model, StepRecord) and model.delta is None:
+            skip = {"delta"}
+        elif isinstance(model, RunFooter) and model.outcome is None:
+            skip = {"outcome"}
         self._fh.write(model.model_dump_json(exclude=skip) + "\n")
         self._fh.flush()
 
