@@ -236,8 +236,15 @@ def translate(raw: RawState, *, max_turns: int | None = None) -> tuple[Snapshot,
     tech_state = _research(tech.current_research, tech.available_techs, "tech_type")
     civic_state = _research(tech.current_civic, tech.available_civics, "civic_type")
 
+    # civ6-mcp's overview ranks the majors we have met by score; it was read and then dropped.
+    ranks = {r.player_id: r.score for r in (getattr(ov, "rankings", None) or [])}
     contacts = tuple(
-        Contact(player_id=d.player_id, civ=d.civ_name, at_war=d.is_at_war)
+        Contact(
+            player_id=d.player_id,
+            civ=d.civ_name,
+            at_war=d.is_at_war,
+            score=ranks.get(d.player_id),
+        )
         for d in sorted(raw.diplomacy, key=lambda d: d.player_id)
         if d.has_met and d.player_id != me
     )

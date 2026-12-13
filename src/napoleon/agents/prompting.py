@@ -380,6 +380,15 @@ def refusal_note(
 _SETTLES = {"set_research": ("tech", "research", "tech"), "set_civic": ("civic", "civic", "civics")}
 
 
+MAX_ALERTS = 6
+
+
+def victory_alerts(events: tuple[str, ...]) -> list[str]:
+    """The lines of an end-turn report that warn of a victory, at most ``MAX_ALERTS``."""
+    lines = (ln.strip() for ev in events for ln in ev.splitlines())
+    return [ln for ln in lines if "VICTORY" in ln.upper() or "DVP" in ln][:MAX_ALERTS]
+
+
 class TurnLog:
     """The actions an agent has chosen so far this turn, for agents without memory.
 
@@ -407,11 +416,14 @@ class TurnLog:
         self._refusal: str | None = None  # the note on the last action, if it was refused
         self._picks: dict[str, list[str]] = {}  # this turn's accepted research and civic picks
         self._settled: set[str] = set()  # the action types of _SETTLES settled this turn
+        self._alerts: list[str] = []  # victory warnings from the end of the last turn
+        self._alerts_turn: int | None = None  # the turn they are shown on
 
     def reset(self) -> None:
         self.turn, self.actions = None, []
         self._last, self._refusal = None, None
         self._picks, self._settled = {}, set()
+        self._alerts, self._alerts_turn = [], None
 
     def note(self, snap: Snapshot, action: object) -> None:
         if snap.turn != self.turn:
@@ -422,7 +434,14 @@ class TurnLog:
         self._last, self._refusal = action, None
 
     def observe(self, result: StepResult, nxt: Snapshot) -> None:
-        """Record the game's answer to the action noted last; ``nxt`` is the game after it."""
+        """Record the game's answer to the action noted last; ``nxt`` is the game after it.
+
+        When the answer ends the turn, the victory warnings in its text (civ6-mcp's end-turn
+        report: "RELIGIOUS VICTORY THREAT", "DVP", ...) are kept for the new turn's prompts.
+        """
+        if result.turn_ended:
+            self._alerts = victory_alerts(result.events)
+            self._alerts_turn = nxt.turn
         if not self.actions or nxt.turn != self.turn:
             return
         kind = self._settle(result.ok)
@@ -453,6 +472,13 @@ class TurnLog:
         return snap.model_copy(update={"legal_actions": legal})
 
     def render(self, snap: Snapshot) -> str:
+        alerts = ""
+        if self._alerts and self._alerts_turn == snap.turn:
+            lines = "\n".join(f"- {a}" for a in self._alerts)
+            alerts = f"\n\nVictory warnings from the end of last turn:\n{lines}"
+        return alerts + self._render_actions(snap)
+
+    def _render_actions(self, snap: Snapshot) -> str:
         if snap.turn != self.turn or not self.actions:
             return "\n\nYour actions so far this turn: none."
         shown = self.actions[-self.limit :]
