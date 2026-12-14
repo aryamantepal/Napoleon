@@ -168,13 +168,16 @@ def run_game(
         else:
             if not snap.done:
                 reason = "step_limit"
+        # A game that ended on its own says how, where the backend can tell (a live defeat).
+        get_outcome = getattr(env, "outcome", None)
+        outcome = get_outcome() if snap.done and get_outcome is not None else None
         end_game = getattr(agent, "end_game", None)
         if end_game is not None:
             # Agents that learn between games see the finished run before its footer is written,
             # and report what the learning cost so the run's total does too.
-            footer = RunFooter(final_snapshot=snap, steps=rec.steps, reason=reason)
+            footer = RunFooter(final_snapshot=snap, steps=rec.steps, reason=reason, outcome=outcome)
             overhead = end_game(Run(header=header, steps=[*prior_steps, *records], footer=footer))
-        rec.close(snap, reason=reason, overhead_usage=overhead)
+        rec.close(snap, reason=reason, overhead_usage=overhead, outcome=outcome)
     return compute_metrics(load_run(out))
 
 

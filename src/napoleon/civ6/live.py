@@ -12,9 +12,10 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Literal
 
-from napoleon.civ6.backend import Civ6Backend
+from napoleon.civ6.backend import Civ6Backend, describe_game_over
 from napoleon.civ6.profile import ReadProfiler
 
 READY_UNITS_LUA = """
@@ -230,6 +231,54 @@ end
 print("{sentinel}")
 """
 
+# Napoleon's own game-over check, in GameCore (``execute_read``), which keeps answering after
+# the Defeat screen. On the 2026-12-12 greedy baseline the local player was eliminated at T288
+# and civ6-mcp's ``check_game_over`` never said so: ``end_turn`` timed out every 240 s and the
+# run went on. GameCore may lack ``Game.GetLocalPlayer``; then the local player is player 0,
+# as in ``LiveSource._turn_state``. Prints nothing useful when the player can't be read.
+GAME_OVER_LUA = """
+local id = Game.GetLocalPlayer and Game.GetLocalPlayer() or 0
+local p = Players[id]
+if p ~= nil then
+    local win = -1
+    pcall(function() win = Game.GetWinningTeam() end)
+    local alive, team = tostring(p:IsAlive()), tostring(p:GetTeam())
+    print("NAPGAMEOVER|" .. alive .. "|" .. tostring(win) .. "|" .. team)
+end
+print("{sentinel}")
+"""
+
+
+@dataclass(frozen=True)
+class GameOver:
+    """What ``GAME_OVER_LUA`` found, with the fields of civ6-mcp's ``GameOverStatus``."""
+
+    is_game_over: bool
+    is_defeat: bool
+    winner_name: str
+    winner_leader: str
+    victory_type: str
+    player_alive: bool
+
+
+def parse_game_over(lines: list[str]) -> GameOver | None:
+    """``GAME_OVER_LUA``'s answer, or ``None`` while the game goes on (or it can't tell)."""
+    for line in lines:
+        parts = line.split("|")
+        if parts[0] != "NAPGAMEOVER" or len(parts) < 4:
+            continue
+        alive = parts[1] == "true"
+        try:
+            win, team = int(parts[2]), int(parts[3])
+        except ValueError:
+            win, team = -1, -1
+        if not alive:
+            return GameOver(True, True, "Unknown", "Unknown", "Elimination", False)
+        if win >= 0:
+            return GameOver(True, win != team, "Unknown", "Unknown", "Unknown", True)
+        return None
+    return None
+
 
 class LiveSource:
     """civ6-mcp's ``GameState`` plus the two reads ``Civ6Source`` adds."""
@@ -304,6 +353,22 @@ class LiveSource:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._gs, name)
+
+    async def check_game_over(self) -> Any | None:
+        """civ6-mcp's game-over check, and when that says the game goes on, Napoleon's own
+        (``GAME_OVER_LUA``), so an eliminated player ends the run."""
+        status = await self._gs.check_game_over()
+        if status is not None:
+            return status
+        return await self._own_game_over()
+
+    async def _own_game_over(self) -> GameOver | None:
+        code = GAME_OVER_LUA.replace("{sentinel}", self._lq.SENTINEL)
+        try:
+            lines = await self._gs.conn.execute_read(code)
+        except Exception:  # a read that fails says nothing about the game being over
+            return None
+        return parse_game_over(lines)
 
     async def end_turn(self) -> str:
         """End the turn, first filling empty policy slots if the game demands it.
@@ -381,6 +446,12 @@ class LiveSource:
                 waited += self.poll_every * 2.5
                 if before is None or waited < self.stall_after:
                     continue
+                if (over := await self._own_game_over()) is not None:
+                    # The Defeat screen holds the AI turns, so the turn would never end.
+                    task.cancel()
+                    self._gs._pending_end_turn = False
+                    self._gs._pending_end_turn_from = None
+                    return f"Game over: {describe_game_over(over)}"
                 now = await self._turn_state()
                 if now is not None and now == (before[0], True):
                     task.cancel()

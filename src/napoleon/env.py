@@ -79,6 +79,12 @@ class CivEnv:
         result = self.backend.apply(parsed)
         return self.backend.snapshot(), result
 
+    def outcome(self) -> str | None:
+        """Why the game ended, when the backend can say (``Civ6Backend.outcome``)."""
+        get = getattr(self.backend, "outcome", None)
+        result: str | None = get() if get is not None else None
+        return result
+
     def force_end_turn(self) -> tuple[Snapshot, StepResult]:
         """End the turn without the blocker check, for a harness that has run out of steps for
         it. What the blockers asked for (a tech, a city's production, unit orders) stays undone."""
