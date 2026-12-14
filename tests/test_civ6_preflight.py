@@ -264,6 +264,15 @@ def test_lsof_clients_leave_out_the_game_itself():
     assert parse_lsof_clients("") == {}
 
 
+def test_lsof_clients_leave_out_the_steam_child_process():
+    # lsof cuts Civ6_Exe_Child to 9 characters.
+    text = (
+        "COMMAND     PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
+        "Civ6_Exe_ 78415 me  112u  IPv4 0x1      0t0  TCP 127.0.0.1:4318 (LISTEN)\n"
+    )
+    assert parse_lsof_clients(text) == {}
+
+
 def test_a_listener_is_any_line_after_the_header():
     assert has_listener(LSOF_CLIENTS)
     assert not has_listener("")

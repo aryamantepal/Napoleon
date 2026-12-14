@@ -129,7 +129,7 @@ Before it starts, the script stops with a message if:
 - the venv python is missing or `civ_mcp` does not import;
 - tracked files are modified, or untracked files sit under `src/`, which the run would import
   (`--allow-dirty` runs anyway and records them in the header);
-- Civ VI is not running (process `Civ6_Exe`) or the tuner port is closed;
+- Civ VI is not running (process `Civ6_Exe`, or `Civ6_Exe_Child` when Steam starts it) or the tuner port is closed;
 - another process may hold the one tuner connection: a live `napoleon run`, a civ6-mcp MCP
   server, FireTuner, or anything else with a TCP connection to the port. It lists the PIDs and
   never kills anything;

@@ -399,13 +399,18 @@ def tuner_holders(procs: Sequence[Proc], skip: set[int]) -> dict[int, str]:
     return found
 
 
-def parse_lsof_clients(text: str, *, skip_command: str = "Civ6_Exe") -> dict[int, str]:
+# The game's process: Civ6_Exe, or Civ6_Exe_Child when Steam launches it.
+GAME_PROCESS = "Civ6_Exe(_Child)?"
+
+
+def parse_lsof_clients(text: str, *, skip_prefix: str = "Civ6_Exe") -> dict[int, str]:
     """Pids with a TCP connection to the tuner port, from ``lsof -nP -iTCP:<port>``,
-    leaving out the game itself."""
+    leaving out the game itself. lsof cuts command names to 9 characters, so
+    Civ6_Exe_Child shows as ``Civ6_Exe_``: match the game by prefix."""
     found: dict[int, str] = {}
     for line in text.splitlines()[1:]:
         parts = line.split()
-        if len(parts) >= 2 and parts[1].isdigit() and parts[0] != skip_command:
+        if len(parts) >= 2 and parts[1].isdigit() and not parts[0].startswith(skip_prefix):
             found[int(parts[1])] = f"{parts[0]} connected to the tuner port"
     return found
 
@@ -751,11 +756,14 @@ def preflight(
     def machine_checks() -> bool:
         """Report each check. True if one stops the game from being read."""
         failures_before = len(failures)
-        running = system.run(["pgrep", "-x", "Civ6_Exe"]).split()
+        running = system.run(["pgrep", "-x", GAME_PROCESS]).split()
         if running:
-            ok(f"Civ VI is running (Civ6_Exe pid {', '.join(running)})")
+            ok(f"Civ VI is running (pid {', '.join(running)})")
         else:
-            game_only("Civ VI is not running (no Civ6_Exe process). Open it and start the game")
+            game_only(
+                "Civ VI is not running (no Civ6_Exe or Civ6_Exe_Child process). Open it and "
+                "start the game"
+            )
         listening = has_listener(system.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"]))
         if listening:
             ok(f"FireTuner port {port} is open on this Mac")
@@ -765,7 +773,7 @@ def preflight(
                 "EnableTuner 1 in AppOptions.txt)"
             )
         procs = parse_ps(system.run(["ps", "-axo", "pid=,ppid=,command="]))
-        skip = own_pids(procs, system.pid)
+        skip = own_pids(procs, system.pid) | {int(pid) for pid in running if pid.isdigit()}
         holders = tuner_holders(procs, skip)
         holders |= {
             pid: why
